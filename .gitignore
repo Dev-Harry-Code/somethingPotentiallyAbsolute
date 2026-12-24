@@ -1,0 +1,12 @@
+upstream-pi/
+target/
+**/target/
+src-tauri/gen/
+node_modules/
+dist/
+.magic-registry/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store

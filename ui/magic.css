@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@source "./magic";
+@source "./main.jsx";
+@custom-variant dark (&:where(.dark, .dark *));
+@theme inline {
+  --color-background: var(--card);
+  --color-ring: var(--focus);
+}

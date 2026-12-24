@@ -1,0 +1,61 @@
+.startup-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 5000;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #0a0a0b;
+  color: #e4e4e7;
+  opacity: 1;
+  transition: opacity 450ms ease;
+  user-select: none;
+}
+.splash-content { position: relative; display: grid; justify-items: center; gap: 18px; }
+.splash-art {
+  display: grid;
+  place-items: center;
+  width: 200px;
+  height: 180px;
+  background: radial-gradient(ellipse at center, #a1a1aa18, transparent 66%);
+}
+.splash-mark {
+  width: 80px;
+  height: 132px;
+  mask: url("./assets/chrome-mark.png") center / contain no-repeat;
+  -webkit-mask: url("./assets/chrome-mark.png") center / contain no-repeat;
+  background: linear-gradient(105deg, #a1a1aa 25%, #e4e4e7 40%, #fff 48%, #a1a1aa 60%, #e4e4e7 75%);
+  background-size: 250% 100%;
+  animation: mark-shimmer 2.2s ease-in-out infinite;
+}
+.splash-name {
+  font: 600 15px/1.3 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  letter-spacing: -.3px;
+}
+.splash-progress { width: 110px; height: 2px; overflow: hidden; border-radius: 4px; background: #27272a; }
+.splash-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #d4d4d8;
+  transform-origin: left;
+  animation: splash-progress 3.1s ease-out both;
+}
+.startup-splash.leaving { opacity: 0; pointer-events: none; }
+html[data-theme="light"] .startup-splash { background: #f4f4f5; color: #27272a; }
+html[data-theme="light"] .splash-mark { filter: invert(1); }
+html[data-theme="light"] .splash-progress { background: #d4d4d8; }
+html[data-theme="light"] .splash-progress span { background: #52525b; }
+@keyframes mark-shimmer {
+  0%, 100% { background-position: 100% 50%; }
+  50% { background-position: 0% 50%; }
+}
+@keyframes splash-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-mark, .splash-progress span { animation: none; }
+  .splash-progress span { transform: scaleX(1); }
+  .startup-splash { transition: none; }
+}

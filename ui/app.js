@@ -1,0 +1,304 @@
+import { renderMarkdown } from './markdown.js';
+const $ = id => document.getElementById(id);
+const api = window.__TAURI__;
+const invoke = (name, args = {}) => api.core.invoke(name, args);
+let current = null, busy = false, pending = null;
+const expanded = new Set();
+const attachments = new Set();
+const projectExpanded = new Map();
+let treeVersion = 0;
+const icon = name => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const use = document.createElementNS(svg.namespaceURI, 'use');
+  use.setAttribute('href', '#' + name); svg.append(use); return svg;
+};
+function notice(message) {
+  $('notice').textContent = message || ''; $('notice').hidden = !message;
+}
+function settings() {
+  const provider = $('provider').value;
+  if (provider === 'ollama') return {
+    provider, baseUrl:$('ollama-url').value.trim(),
+    model:$('ollama-model').value.trim(), apiKey:'', contextSize:Number($('context-size').value)
+  };
+  return {provider, baseUrl:$('base-url').value.trim(), model:$('model').value.trim(),
+    apiKey:$('api-key').value.trim(), contextSize:8192};
+}
+function status(label, working = false) {
+  $('status-text').textContent = label;
+  $('status-dot').classList.toggle('busy', working);
+}
+function setBusy(value) {
+  busy = value;
+  $('send').title = value ? 'Stop agent' : 'Send message';
+  $('send').replaceChildren(value ? document.createTextNode('■') : icon('arrow'));
+  $('new').disabled = $('choose').disabled = $('attach').disabled = value;
+  $('choose-tree').disabled = value;
+  $('attach-files').disabled = value;
+  $('prompt').disabled = value;
+  if (!value) status('Idle');
+}
+function shortName(path) { return path.split(/[\\/]/).filter(Boolean).pop() || path; }
+function renderAttachments() {
+  const list = $('attachment-list');
+  list.replaceChildren();
+  list.hidden = attachments.size === 0;
+  for (const path of attachments) {
+    const chip = document.createElement('div'); chip.className = 'attachment-chip'; chip.title = path;
+    const name = document.createElement('span'); name.textContent = shortName(path);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×';
+    remove.setAttribute('aria-label', 'Remove ' + shortName(path));
+    remove.onclick = () => { attachments.delete(path); renderAttachments(); };
+    chip.append(icon('file'), name, remove); list.append(chip);
+  }
+}
+$('attach-files').onclick = async () => {
+  if (busy || !api) return;
+  try {
+    const paths = await invoke('pick_attachments');
+    for (const path of paths) attachments.add(path);
+    renderAttachments();
+    $('prompt').focus();
+  } catch (e) { notice(String(e)); }
+};
+function message(role, content) {
+  if (role === 'tool') {
+    const detail = document.createElement('details'); detail.className = 'tool-result';
+    const summary = document.createElement('summary'); summary.textContent = 'Tool result';
+    const pre = document.createElement('pre'); pre.textContent = content;
+    detail.append(summary, pre); $('messages').append(detail); return;
+  }
+  const box = document.createElement('article'); box.className = 'message ' + role;
+  const body = document.createElement('div'); body.className = 'content';
+  if (role === 'user') body.textContent = content;
+  else renderMarkdown(body, content);
+  box.append(body); $('messages').append(box);
+}
+function scrollBottom() { $('scroll').scrollTop = $('scroll').scrollHeight; }
+function renderApproval(outcome) {
+  const panel = $('approval'); panel.replaceChildren(); panel.hidden = true; pending = null;
+  if (!outcome || outcome.status !== 'approval') return;
+  pending = outcome;
+  const a = outcome.action;
+  const title = document.createElement('strong');
+  title.textContent = a.kind === 'run' ? 'Approve command' : 'Approve file ' + (a.kind === 'edit' ? 'edit' : 'write');
+  const detail = document.createElement('pre');
+  detail.textContent = a.kind === 'run' ? JSON.stringify({program:a.program, args:a.args}, null, 2) :
+    a.kind === 'edit' ? a.path + '\n\n− ' + a.old + '\n+ ' + a.new : a.path + '\n\n' + a.content;
+  const buttons = document.createElement('div'); buttons.className = 'actions';
+  for (const [label, allow] of [['Decline',false],['Approve',true]]) {
+    const button = document.createElement('button'); button.className = allow ? 'primary' : 'secondary';
+    button.textContent = label; button.onclick = () => decide(allow); buttons.append(button);
+  }
+  panel.append(title, detail, buttons); panel.hidden = false;
+}
+function render(view) {
+  current = view; $('messages').replaceChildren();
+  $('welcome').hidden = !!view.messages.length;
+  $('welcome').style.display = view.messages.length ? 'none' : '';
+  view.messages.forEach(m => message(m.role, m.content));
+  $('workspace-name').textContent = shortName(view.workspace);
+  $('workspace-name').title = view.workspace;
+  $('context-label').textContent = shortName(view.workspace);
+  renderApproval(view.outcome); notice(view.error);
+  if (view.outcome?.status === 'cancelled') notice('Agent stopped.');
+  if (pending) status('Approval needed', true);
+  scrollBottom();
+}
+async function history() {
+  const rows = await invoke('list_sessions');
+  $('history').replaceChildren();
+  if (!rows.length) {
+    const empty = document.createElement('div'); empty.className = 'workspace-name muted';
+    empty.textContent = 'No sessions yet'; $('history').append(empty);
+  }
+  const projects = new Map();
+  for (const row of rows) {
+    if (!projects.has(row.workspace)) projects.set(row.workspace, []);
+    projects.get(row.workspace).push(row);
+  }
+  for (const [workspace, sessions] of projects) {
+    const group = document.createElement('details');
+    group.className = 'project-group' + (workspace === current?.workspace ? ' current-project' : '');
+    group.open = projectExpanded.get(workspace) ?? true;
+    const heading = document.createElement('summary');
+    heading.title = workspace;
+    const name = document.createElement('span'); name.textContent = shortName(workspace);
+    const count = document.createElement('small'); count.textContent = String(sessions.length);
+    heading.append(icon('folder'), name, count);
+    heading.onclick = () => projectExpanded.set(workspace, !group.open);
+    const list = document.createElement('div'); list.className = 'project-sessions';
+    for (const row of sessions) {
+      const btn = document.createElement('button'); btn.className = 'history-row' + (row.id === current?.id ? ' active' : '');
+      if (row.id === current?.id) btn.setAttribute('aria-current', 'true');
+      const label = document.createElement('span'); label.textContent = row.title;
+      btn.append(icon('chat'), label); btn.title = row.title;
+      btn.onclick = () => load(row.id); list.append(btn);
+    }
+    group.append(heading, list); $('history').append(group);
+  }
+}
+async function tree() {
+  const version = ++treeVersion;
+  const fragment = document.createDocumentFragment();
+  if (!current) {
+    const empty = document.createElement('p'); empty.className = 'tree-empty';
+    empty.textContent = 'Open a project to browse its files.'; $('tree').replaceChildren(empty); return;
+  }
+  async function append(path, depth) {
+    const entries = await invoke('list_files',{path});
+    if (version !== treeVersion) return;
+    for (const item of entries.slice(0,250)) {
+      const btn = document.createElement('button'); btn.className = 'tree-row' + (item.directory ? ' directory' : '');
+      btn.style.paddingLeft = (8 + depth * 13) + 'px';
+      const label = document.createElement('span'); label.textContent = item.name;
+      btn.append(icon(item.directory ? 'folder' : 'file'), label);
+      if (item.directory) btn.setAttribute('aria-expanded', String(expanded.has(item.path)));
+      btn.title = item.path;
+      btn.onclick = async () => {
+        if (busy) return;
+        if (item.directory) {
+          expanded.has(item.path) ? expanded.delete(item.path) : expanded.add(item.path);
+          try { await tree(); } catch(e) { notice(String(e)); }
+        } else {
+          try {
+            $('preview-content').textContent = await invoke('read_file',{path:item.path});
+            $('preview-title').textContent = item.path; $('preview-dialog').showModal();
+          } catch(e) { notice(String(e)); }
+        }
+      };
+      fragment.append(btn);
+      if (item.directory && expanded.has(item.path) && depth < 8) await append(item.path, depth+1);
+    }
+  }
+  await append('',0);
+  if (version !== treeVersion) return;
+  if (!fragment.childNodes.length) {
+    const empty = document.createElement('p'); empty.className = 'tree-empty';
+    empty.textContent = 'No files to show.'; fragment.append(empty);
+  }
+  $('tree').replaceChildren(fragment);
+}
+async function refresh() { await Promise.all([history(), tree()]); }
+async function load(id) {
+  if (busy) return;
+  try { expanded.clear(); render(await invoke('load_session',{id})); await refresh(); }
+  catch(e) { notice(String(e)); }
+}
+async function create(workspace) {
+  expanded.clear(); render(await invoke('new_session',{workspace})); await refresh(); $('prompt').focus();
+}
+async function choose() {
+  if (busy) return;
+  try { const workspace = await invoke('pick_folder'); if (workspace) await create(workspace); }
+  catch(e) { notice(String(e)); }
+}
+$('choose').onclick = $('choose-tree').onclick = $('attach').onclick = choose;
+$('new').onclick = async () => {
+  if (busy) return;
+  if (!current) return choose();
+  try { await create(current.workspace); } catch(e) { notice(String(e)); }
+};
+function ready() {
+  const s = settings();
+  if ((s.provider !== 'ollama' && !s.apiKey) || !s.model || !s.baseUrl) {
+    $('settings-dialog').showModal(); return false;
+  }
+  return true;
+}
+$('composer').onsubmit = async e => {
+  e.preventDefault();
+  if (busy) { await invoke('stop'); status('Stopping',true); return; }
+  const prompt = $('prompt').value.trim();
+  if (!prompt) return;
+  if (!current) { await choose(); if (!current) return; }
+  if (pending) { notice('Resolve the pending action first.'); return; }
+  if (!ready()) return;
+  const paths = [...attachments];
+  const text = paths.length ? prompt + '\n\nAttached file paths (local references, contents not included):\n' + paths.join('\n') : prompt;
+  notice(''); $('welcome').style.display = 'none'; message('user',text);
+  attachments.clear(); renderAttachments();
+  $('prompt').value = ''; setBusy(true); status('Thinking',true); scrollBottom();
+  try { render(await invoke('submit',{text,settings:settings()})); await refresh(); }
+  catch(e) { notice(String(e)); }
+  finally { setBusy(false); if (pending) status('Approval needed',true); }
+};
+async function decide(approve) {
+  if (!pending || busy || !ready()) return;
+  const id = pending.id;
+  setBusy(true); status('Working',true); notice('');
+  $('approval').hidden = true;
+  try { render(await invoke('decide',{id,approve,settings:settings()})); await refresh(); }
+  catch(e) { notice(String(e)); $('approval').hidden = false; }
+  finally { setBusy(false); if (pending) status('Approval needed',true); }
+}
+$('prompt').onkeydown = e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('composer').requestSubmit(); }
+};
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); $('new').click(); }
+});
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-prompt]');
+  if (!b) return;
+  $('prompt').value = b.dataset.prompt; $('prompt').focus();
+});
+$('settings').onclick = () => $('settings-dialog').showModal();
+$('close-settings').onclick = () => $('settings-dialog').close();
+$('close-preview').onclick = () => $('preview-dialog').close();
+function providerChanged() {
+  const local = $('provider').value === 'ollama';
+  $('local-settings').hidden = !local; $('cloud-settings').hidden = local;
+  $('local-settings').querySelectorAll('input,select').forEach(el => el.disabled = !local);
+  $('cloud-settings').querySelectorAll('input,select').forEach(el => el.disabled = local);
+}
+$('provider').onchange = providerChanged;
+$('refresh-models').onclick = async () => {
+  if (!api) return;
+  const info = $('ollama-info'); info.textContent = 'Connecting to Ollama…';
+  $('refresh-models').disabled = true;
+  try {
+    const models = await invoke('list_ollama_models',{baseUrl:$('ollama-url').value.trim()});
+    $('ollama-models').replaceChildren();
+    for (const model of models) {
+      const option = document.createElement('option'); option.value = model.name;
+      $('ollama-models').append(option);
+    }
+    info.textContent = models.length ? 'Installed models: ' + models.map(m => m.name).join(', ') :
+      'No models found. Run ollama pull qwen3:8b in PowerShell.';
+  } catch(e) { info.textContent = String(e); }
+  finally { $('refresh-models').disabled = false; }
+};
+function modelLabel() {
+  const s = settings();
+  $('model-label').textContent = s.provider === 'ollama' ? 'Ollama · ' + (s.model || 'No model') :
+    s.apiKey ? s.model : 'Model not configured';
+}
+$('settings-form').onsubmit = e => {
+  e.preventDefault();
+  localStorage.setItem('spa-provider', $('provider').value);
+  localStorage.setItem('spa-model', $('model').value);
+  localStorage.setItem('spa-base-url', $('base-url').value);
+  localStorage.setItem('spa-ollama-url', $('ollama-url').value);
+  localStorage.setItem('spa-ollama-model', $('ollama-model').value);
+  localStorage.setItem('spa-context-size', $('context-size').value);
+  modelLabel(); $('settings-dialog').close();
+};
+async function init() {
+  $('provider').value = localStorage.getItem('spa-provider') ||
+    (localStorage.getItem('spa-base-url') ? 'cloud' : 'ollama');
+  $('model').value = localStorage.getItem('spa-model') || 'gpt-4.1';
+  $('base-url').value = localStorage.getItem('spa-base-url') || 'https://api.openai.com/v1';
+  $('ollama-url').value = localStorage.getItem('spa-ollama-url') || 'http://127.0.0.1:11434';
+  $('ollama-model').value = localStorage.getItem('spa-ollama-model') || 'qwen3:8b';
+  $('context-size').value = localStorage.getItem('spa-context-size') || '8192';
+  providerChanged();
+  modelLabel();
+  if (!api) { notice('Open this interface in the Tauri desktop app to use the agent.'); return; }
+  try {
+    await api.event.listen('agent-status', e => status(String(e.payload),true));
+    const rows = await invoke('list_sessions');
+    if (rows.length) await load(rows[0].id); else await history();
+  } catch(e) { notice(String(e)); }
+}
+init();

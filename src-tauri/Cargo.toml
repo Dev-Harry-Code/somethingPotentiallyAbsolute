@@ -1,0 +1,21 @@
+[package]
+name = "something-potentially-absolute"
+version = "0.1.0"
+edition = "2021"
+autobins = false
+default-run = "something-potentially-absolute-studio"
+
+[[bin]]
+name = "something-potentially-absolute-studio"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+spa-agent-core = { path = "../crates/agent-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "rt", "time"] }
+rfd = "0.15"
