@@ -1,5 +1,6 @@
+![Something Potentially Absolute — local-first coding agent](assets/readme-banner.png)
+
 <div align="center">
-  <img src="./assets/readme-banner.png" alt="Something Potentially Absolute — local-first coding agent" width="100%">
   <p><strong>Something Potentially Absolute</strong> is a desktop coding agent built with Rust and Tauri 2.</p>
   <p>
     <img src="https://img.shields.io/badge/version-0.1.0-d4d4d8?style=flat-square&labelColor=18181b" alt="Version 0.1.0">
