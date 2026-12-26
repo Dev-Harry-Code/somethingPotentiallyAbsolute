@@ -87,3 +87,7 @@ This initial release focuses on the desktop coding workflow. Responses are non-s
 ## Acknowledgements
 
 The agent design references [Pi](https://github.com/earendil-works/pi). The interface uses [Magic UI](https://magicui.design/) components. Third-party notices are in [licenses](licenses/). Project instructions in `.agents/skills` are discovered by the app's skill reader.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE). Third-party components retain their respective licenses.
