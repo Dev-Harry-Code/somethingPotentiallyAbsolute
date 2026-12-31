@@ -443,7 +443,7 @@ dialog p { font-size: 12px; line-height: 1.5; }
 .composer-actions { display: flex; align-items: center; gap: 8px; }
 .mode-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
 .mode-pill:hover { color: var(--text); border-color: var(--line-strong); }
-.mode-pill svg { width: 15px; height: 15px; fill: currentColor; flex: none; }
+.mode-pill svg { width: 15px; height: 15px; flex: none; }
 .mode-pill .caret { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
 .mode-auto { color: #8db5ff; border-color: #8db5ff55; }
 .mode-turbo { color: #f0a35e; border-color: #f0a35e55; }
@@ -452,9 +452,7 @@ dialog p { font-size: 12px; line-height: 1.5; }
 .permission-sub { font-size: 11px; font-weight: 400; color: var(--muted); }
 .permission-item { display: grid; grid-template-columns: 22px 1fr 18px; gap: 10px; align-items: start; text-align: left; background: none; border: none; border-radius: 8px; padding: 8px 10px; cursor: pointer; color: var(--text); font: inherit; }
 .permission-item:hover { background: var(--hover); }
-.permission-item > svg { width: 18px; height: 18px; fill: var(--muted); margin-top: 2px; }
-.permission-item[data-mode=turbo] > svg, .permission-item[data-mode=auto] > svg { fill: #f0a35e; }
-.permission-item[data-mode=auto] > svg { fill: #8db5ff; }
+.permission-item > svg { width: 18px; height: 18px; margin-top: 2px; }
 .permission-texts { display: flex; flex-direction: column; gap: 2px; }
 .permission-texts strong { font-size: 13px; }
 .permission-texts small { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
@@ -463,7 +461,7 @@ dialog p { font-size: 12px; line-height: 1.5; }
 
 /* Plan mode + plan-ready card */
 .plan-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
-.plan-pill svg { width: 15px; height: 15px; fill: currentColor; }
+.plan-pill svg { width: 15px; height: 15px; }
 .plan-pill:hover { color: var(--text); border-color: var(--line-strong); }
 .plan-pill[aria-pressed="true"] { color: #e3b341; border-color: #e3b34155; background: #e3b34112; }
 .plan-ready { border: 1px solid #e3b34144; background: #e3b34110; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
@@ -472,3 +470,45 @@ dialog p { font-size: 12px; line-height: 1.5; }
 .plan-ready code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
 .plan-ready .actions { display: flex; gap: 8px; justify-content: flex-end; }
 .permission-rules { font-family: var(--mono); font-size: 12px; }
+
+/* === Antigravity-style composer: one attached unit === */
+.composer-area { padding: 6px 0 10px; }
+.composer { border-radius: 18px; padding: 14px 14px 10px; background: var(--card); border: 1px solid var(--line);
+  box-shadow: 0 18px 48px #00000059, inset 0 1px #ffffff07; }
+.composer:focus-within { border-color: var(--accent-line); box-shadow: 0 18px 48px #00000059, 0 0 0 3px var(--accent-soft); }
+.composer textarea { min-height: 56px; font-size: 14px; }
+.composer-bottom { margin-top: 6px; min-height: 38px; }
+.composer-actions { gap: 2px; }
+
+.attach-button, .context-pill, .plan-pill, .mode-pill {
+  border: 0; background: transparent; height: 32px; padding: 0 9px; border-radius: 9px;
+  color: var(--muted); font: inherit; font-size: 12px; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+}
+.attach-button { width: 32px; padding: 0; justify-content: center; }
+.context-pill { max-width: 44%; overflow: hidden; }
+.attach-button:hover, .context-pill:hover, .plan-pill:hover, .mode-pill:hover { color: var(--text); background: var(--hover); }
+.attach-button svg, .context-pill svg, .plan-pill svg, .mode-pill svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none;
+}
+.mode-pill .caret { width: 12px; height: 12px; opacity: .65; stroke-width: 2; }
+.mode-auto { color: #9fc0ff; background: #9fc0ff14; }
+.mode-auto:hover { color: #bcd2ff; background: #9fc0ff20; }
+.mode-turbo { color: #f4b266; background: #f4b26614; }
+.mode-turbo:hover { color: #ffc98a; background: #f4b26620; }
+.plan-pill[aria-pressed="true"] { color: #e3b341; background: #e3b34114; border-color: transparent; }
+.plan-pill[aria-pressed="true"]:hover { background: #e3b34120; }
+
+.send { width: 34px; height: 34px; border: 0; border-radius: 50%; margin-left: 6px; display: grid; place-items: center;
+  background: var(--accent); color: var(--on-accent); box-shadow: 0 2px 12px #00000073; transition: transform .12s ease, filter .12s ease; }
+.send:hover { filter: none; transform: scale(1.09); }
+.send svg { width: 17px; height: 17px; stroke-width: 2.2; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+
+.footnote { margin: 5px 6px 0; font-size: 9.5px; color: var(--quiet); opacity: .8; }
+
+.permission-menu { border-radius: 16px; padding: 6px; gap: 1px; box-shadow: 0 16px 48px #0000008c, 0 2px 8px #0006; }
+.permission-head { padding: 7px 10px 9px; font-size: 12.5px; }
+.permission-item { border-radius: 11px; padding: 9px 10px; }
+.permission-item > svg { margin-top: 1px; fill: none; stroke: var(--muted); stroke-width: 2; }
+.permission-item[data-mode=turbo] > svg { stroke: #f4b266; }
+.permission-item[data-mode=auto] > svg { stroke: #9fc0ff; }
+.permission-item .tick { stroke: var(--text); }

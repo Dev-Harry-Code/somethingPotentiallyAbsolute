@@ -26,7 +26,7 @@ function renderPermissionMode() {
   const cfg = PERMISSION_MODES[mode] || PERMISSION_MODES['request-review'];
   const pill = $('permission-mode');
   pill.className = 'mode-pill ' + cfg.cls;
-  pill.innerHTML = '<svg><use href="#' + cfg.icon + '"></use></svg><span id="permission-mode-label">' + cfg.label + '</span><svg class="caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>';
+  pill.innerHTML = '<svg><use href="#' + cfg.icon + '"></use></svg><span id="permission-mode-label">' + cfg.label + '</span><svg class="caret" aria-hidden="true"><use href="#chevron-down"/></svg>';
   pill.setAttribute('aria-expanded', String(!$('permission-menu').hidden));
   for (const item of $('permission-menu').querySelectorAll('.permission-item')) {
     const on = item.dataset.mode === mode;
@@ -101,7 +101,7 @@ function status(label, working = false) {
 function setBusy(value) {
   busy = value;
   $('send').title = value ? 'Stop agent' : 'Send message';
-  $('send').replaceChildren(value ? document.createTextNode('■') : icon('arrow'));
+  $('send').replaceChildren(icon(value ? 'square' : 'arrow'));
   $('new').disabled = $('choose').disabled = $('attach').disabled = value;
   $('choose-tree').disabled = value;
   $('attach-files').disabled = value;

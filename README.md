@@ -72,6 +72,8 @@ npm run build
 
 For an optimized executable without installers, run `npm run tauri -- build --no-bundle`. Build outputs are under `target/release` and are excluded from Git.
 
+Icons are [Lucide](https://lucide.dev) (ISC license).
+
 ## Project layout
 
 ~~~text
