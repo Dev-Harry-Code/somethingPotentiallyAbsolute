@@ -16,7 +16,7 @@ pub enum FileAction {
     Write { path: String, content: String },
     Edit { path: String, old: String, new: String },
     Run { program: String, args: Vec<String> },
-    Delete { path: String },
+    Delete { paths: Vec<String> },
 }
 impl FileAction {
     pub fn needs_approval(&self) -> bool { true }

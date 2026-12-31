@@ -283,7 +283,7 @@ fn tools() -> Value {
         ("read_file", "Read a UTF-8 workspace file. Use optional line ranges for large files.", vec![("path", "string")]),
         ("write_file", "Create a NEW file, or fully replace the file at an EXISTING path (same path it already has). Never use a new or slightly different name (no -v2, -copy, -fixed…) to change a file that exists. Requires user approval.", vec![("path", "string"), ("content", "string")]),
         ("edit_file", "Change an EXISTING file by replacing one unique occurrence of text. Use this whenever the user asks to change, fix, or update a file. Requires approval.", vec![("path", "string"), ("old", "string"), ("new", "string")]),
-        ("delete_file", "Move a workspace file to the Recycle Bin (recoverable). Use ONLY when the user explicitly asks to delete a file — never to tidy up. Requires user approval.", vec![("path", "string")]),
+        ("delete_file", "Move workspace file(s) to the Recycle Bin (recoverable). Use ONLY when the user explicitly asks to delete. When asked to delete MULTIPLE files, put ALL their paths in the `paths` array of ONE call and briefly list them in your reply first — never emit one call per file. Requires a single user approval for the whole batch.", vec![("paths", "array")]),
         ("run_command", "Run a program with arguments in the workspace. Requires approval.", vec![("program", "string"), ("args", "array")]),
         ("read_skill", "Read the instructions for an installed project skill.", vec![("name", "string")]),
     ];
@@ -310,7 +310,14 @@ fn action(call: &ToolCall) -> Result<Option<FileAction>> {
     Ok(match call.function.name.as_str() {
         "write_file" => Some(FileAction::Write { path:s("path")?, content:s("content")? }),
         "edit_file" => Some(FileAction::Edit { path:s("path")?, old:s("old")?, new:s("new")? }),
-        "delete_file" => Some(FileAction::Delete { path:s("path")? }),
+        "delete_file" => {
+            let paths: Vec<String> = match serde_json::from_value(args["paths"].clone()) {
+                Ok(items) => items,
+                Err(_) => args["path"].as_str().map(|p| vec![p.to_string()]).unwrap_or_default(),
+            };
+            if paths.is_empty() { return Err("delete_file requires a non-empty paths array".into()); }
+            Some(FileAction::Delete { paths })
+        }
         "run_command" => Some(FileAction::Run { program:s("program")?,
             args:serde_json::from_value(args["args"].clone()).map_err(|e| e.to_string())? }),
         _ => None,
@@ -345,7 +352,20 @@ async fn execute(ws: &Workspace, action: FileAction) -> Result<String> {
     match action {
         FileAction::Write { path, content } => { ws.write(&path, &content)?; Ok(format!("Wrote {path}")) }
         FileAction::Edit { path, old, new } => { ws.edit(&path, &old, &new)?; Ok(format!("Edited {path}")) }
-        FileAction::Delete { path } => { ws.delete(&path)?; Ok(format!("Deleted {path}")) }
+        FileAction::Delete { paths } => {
+            let mut moved = Vec::new();
+            let mut failed = Vec::new();
+            for path in &paths {
+                match ws.delete(path) {
+                    Ok(()) => moved.push(path.clone()),
+                    Err(e) => failed.push(format!("{path} ({e})")),
+                }
+            }
+            let mut result = if moved.is_empty() { "Moved nothing to the Recycle Bin.".to_string() }
+                else { format!("Moved {} file(s) to the Recycle Bin: {}", moved.len(), moved.join(", ")) };
+            if !failed.is_empty() { result += &format!(". Failed: {}", failed.join("; ")); }
+            Ok(result)
+        }
         FileAction::Run { program, args } => {
             let mut cmd = tokio::process::Command::new(program);
             #[cfg(target_os = "windows")]
@@ -417,7 +437,7 @@ impl Session {
             } else {
                 format!("Files currently in the workspace (relative paths, call list_files or read_file for details):\n{}", file_list.join("\n"))
             };
-            let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nEditing rules — follow these exactly:\n- When the user asks you to change, fix, update, or edit a file that already exists, you MUST modify it IN PLACE with edit_file (read_file first), or write_file with the file's exact current path.\n- NEVER create a copy or variant of an existing file (no -v2, -new, -copy, -fixed, -updated, or '(1)' suffixes). If a file you need is not listed below or via list_files, ask before creating a new one.\n- If edit_file fails, read_file the file and retry with the exact text copied verbatim — never work around an edit failure by creating a new file.\n- Only use write_file to create a genuinely new file, or to fully rewrite an existing file at the same path.\n- delete_file moves a file to the Recycle Bin (recoverable). Use it ONLY when the user explicitly asks to delete that file.\n\nWorkspace instructions:\n{}\n\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>(), workspace_overview);
+            let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nEditing rules — follow these exactly:\n- When the user asks you to change, fix, update, or edit a file that already exists, you MUST modify it IN PLACE with edit_file (read_file first), or write_file with the file's exact current path.\n- NEVER create a copy or variant of an existing file (no -v2, -new, -copy, -fixed, -updated, or '(1)' suffixes). If a file you need is not listed below or via list_files, ask before creating a new one.\n- If edit_file fails, read_file the file and retry with the exact text copied verbatim — never work around an edit failure by creating a new file.\n- Only use write_file to create a genuinely new file, or to fully rewrite an existing file at the same path.\n- delete_file moves files to the Recycle Bin (recoverable). Use it ONLY when the user explicitly asks to delete files. When asked to delete MULTIPLE files, list them briefly in your reply, then make ONE delete_file call with ALL their paths in `paths` — never emit one delete_file call per file.\n\nWorkspace instructions:\n{}\n\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>(), workspace_overview);
             let mut messages = vec![json!({"role":"system","content":system})];
             for message in &self.messages {
                 let mut message = message.clone();

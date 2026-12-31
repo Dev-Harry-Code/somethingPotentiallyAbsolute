@@ -182,13 +182,15 @@ function renderApproval(outcome) {
   if (!outcome || outcome.status !== 'approval') return;
   pending = outcome;
   const a = outcome.action;
+  const deletePaths = a.kind === 'delete' ? (Array.isArray(a.paths) ? a.paths : [a.path].filter(Boolean)) : [];
   const title = document.createElement('strong');
-  title.textContent = a.kind === 'run' ? 'Approve command' : a.kind === 'delete' ? 'Approve file delete' :
-    'Approve file ' + (a.kind === 'edit' ? 'edit' : 'write');
+  title.textContent = a.kind === 'run' ? 'Approve command' : a.kind === 'delete'
+    ? (deletePaths.length > 1 ? `Approve deleting ${deletePaths.length} files` : 'Approve file delete')
+    : 'Approve file ' + (a.kind === 'edit' ? 'edit' : 'write');
   const detail = document.createElement('pre');
   detail.textContent = a.kind === 'run' ? JSON.stringify({program:a.program, args:a.args}, null, 2) :
     a.kind === 'edit' ? a.path + '\n\n− ' + a.old + '\n+ ' + a.new :
-    a.kind === 'delete' ? a.path + '\n\nThe file is moved to the Recycle Bin — you can restore it from there.' :
+    a.kind === 'delete' ? deletePaths.map(p => '• ' + p).join('\n') + '\n\nThese files are moved to the Recycle Bin — you can restore them from there.' :
     a.path + '\n\n' + a.content;
   const buttons = document.createElement('div'); buttons.className = 'actions';
   for (const [label, allow] of [['Decline',false],['Approve',true]]) {
