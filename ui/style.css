@@ -175,8 +175,14 @@ kbd { margin-left: auto; color: var(--quiet); font-size: 10px; font-weight: 400;
 .thinking[open] > summary::before { transform: rotate(90deg); }
 .thinking > summary:hover { color: var(--text); }
 .thinking-body { border-top: 1px solid var(--line); padding: 8px 10px; font-size: 12px; line-height: 1.55; color: var(--muted); white-space: pre-wrap; max-height: 240px; overflow: auto; font-family: var(--mono); }
-.message.streaming .content::after { content: '▌'; margin-left: 2px; animation: spa-blink 1s steps(1) infinite; color: var(--quiet); }
-@keyframes spa-blink { 50% { opacity: 0; } }
+/* ChatGPT-style pulsing dot caret (research: ChatGPT = pulsing dot, Cursor = thin bar, Claude = breathing dot) */
+.message.streaming .content::after {
+  content: ''; display: inline-block; width: 8px; height: 8px; margin-left: 6px; vertical-align: 1px;
+  border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 9px color-mix(in srgb, var(--accent) 70%, transparent);
+  animation: spa-dot 1.15s ease-in-out infinite;
+}
+@keyframes spa-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .32; transform: scale(.58); } }
 .file-panel-scroll { flex: 1; min-height: 0; overflow: auto; padding: 13px 9px; }
 .file-panel .workspace-name { padding: 9px 7px; color: var(--text); }
 .file-panel .tree-row { width: 100%; }
@@ -362,3 +368,57 @@ dialog p { font-size: 12px; line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- VS Code-style code blocks (editor card + gutter) ---------- */
+.message .code-block {
+  position: relative; margin: 12px 0 16px; border-radius: 12px; padding: 1px;
+  background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 38%, transparent) 0%, #2d2d30 28%, #2d2d30 62%, color-mix(in srgb, #dcdcaa 30%, transparent) 100%);
+  box-shadow: 0 0 26px color-mix(in srgb, var(--accent) 12%, transparent), 0 8px 26px #0008;
+}
+.code-block-bar {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+  background: #252526; border-radius: 11px 11px 0 0; border-bottom: 1px solid #2d2d30;
+  user-select: none;
+}
+.code-dots { display: flex; gap: 6px; }
+.code-dots i { width: 10px; height: 10px; border-radius: 50%; background: #3f3f46; }
+.code-dots i:nth-child(1) { background: #ff5f57; }
+.code-dots i:nth-child(2) { background: #febc2e; }
+.code-dots i:nth-child(3) { background: #28c840; }
+.code-lang {
+  font: 600 10px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: #9cdcfe;
+  background: #569cd61f; border: 1px solid #569cd638; border-radius: 999px; padding: 4px 10px;
+}
+.code-copy {
+  margin-left: auto; font: 10px/1 var(--mono); color: #a8a8a8; background: transparent;
+  border: 1px solid #3f3f46; border-radius: 6px; padding: 5px 10px; transition: color .15s ease, border-color .15s ease;
+}
+.code-copy:hover { color: #e4e4e7; border-color: #569cd6; }
+.code-block-body {
+  display: flex; align-items: stretch; background: #1e1e1e; border-radius: 0 0 11px 11px; overflow: hidden;
+  font: 12px/1.6 var(--mono);
+}
+.code-gutter {
+  flex: 0 0 auto; padding: 12px 10px 12px 14px; text-align: right; white-space: pre; color: #6e6e6e;
+  border-right: 1px solid #2b2b2f; background: #1e1e1e; user-select: none; font: inherit;
+}
+.message pre.code-scroll {
+  flex: 1; min-width: 0; margin: 0; padding: 12px 14px; overflow: auto; max-height: none;
+  border: 0; border-radius: 0; background: transparent; white-space: pre; font: inherit; line-height: 1.6;
+}
+.code-block ::selection { background: #264f78; }
+/* VS Code Dark+ token palette */
+.hljs { color: #d4d4d4; background: transparent; }
+.hljs-comment, .hljs-quote { color: #6a9955; font-style: italic; }
+.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name { color: #569cd6; }
+.hljs-built_in, .hljs-type { color: #4ec9b0; }
+.hljs-string, .hljs-regexp, .hljs-addition { color: #ce9178; }
+.hljs-title, .hljs-title.class_, .hljs-title.function_ { color: #dcdcaa; font-weight: 400; }
+.hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable, .hljs-params, .hljs-meta { color: #9cdcfe; }
+.hljs-number, .hljs-symbol { color: #b5cea8; }
+.hljs-selector-class, .hljs-selector-id, .hljs-selector-attr, .hljs-selector-pseudo { color: #d7ba7d; }
+.hljs-operator, .hljs-punctuation, .hljs-subst { color: #d4d4d4; }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 700; }
+.hljs-section, .hljs-bullet { color: #dcdcaa; }
+.hljs-deletion { color: #ce9178; background: #ce917812; }

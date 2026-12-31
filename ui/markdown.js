@@ -1,4 +1,38 @@
 // Render a small Markdown subset with DOM nodes so model text cannot insert HTML.
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import typescript from 'highlight.js/lib/languages/typescript';
+import python from 'highlight.js/lib/languages/python';
+import bash from 'highlight.js/lib/languages/bash';
+import json from 'highlight.js/lib/languages/json';
+import yaml from 'highlight.js/lib/languages/yaml';
+import markdown from 'highlight.js/lib/languages/markdown';
+import css from 'highlight.js/lib/languages/css';
+import xml from 'highlight.js/lib/languages/xml';
+import rust from 'highlight.js/lib/languages/rust';
+import go from 'highlight.js/lib/languages/go';
+import c from 'highlight.js/lib/languages/c';
+import cpp from 'highlight.js/lib/languages/cpp';
+import java from 'highlight.js/lib/languages/java';
+import sql from 'highlight.js/lib/languages/sql';
+import ini from 'highlight.js/lib/languages/ini';
+hljs.registerLanguage('javascript', javascript);
+hljs.registerLanguage('typescript', typescript);
+hljs.registerLanguage('python', python);
+hljs.registerLanguage('bash', bash);
+hljs.registerLanguage('json', json);
+hljs.registerLanguage('yaml', yaml);
+hljs.registerLanguage('markdown', markdown);
+hljs.registerLanguage('css', css);
+hljs.registerLanguage('xml', xml);
+hljs.registerLanguage('rust', rust);
+hljs.registerLanguage('go', go);
+hljs.registerLanguage('c', c);
+hljs.registerLanguage('cpp', cpp);
+hljs.registerLanguage('java', java);
+hljs.registerLanguage('sql', sql);
+hljs.registerLanguage('ini', ini);
+
 function inline(parent, value) {
   const tokens = /(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
   let end = 0;
@@ -28,6 +62,40 @@ const rule = line => /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line);
 const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(s => s.trim());
 const tableRule = line => line.includes('|') && cells(line).every(c => /^:?-{3,}:?$/.test(c));
 const quote = line => /^\s*>\s?/.test(line);
+
+// Editor-style code block: title bar (dots, language, copy), VS Code-like gutter
+// with line numbers, and highlight.js syntax colors (see .hljs-* rules in style.css).
+function codeBlock(codeLines, lang) {
+  const raw = codeLines.join('\n');
+  const block = document.createElement('div'); block.className = 'code-block';
+  const bar = document.createElement('div'); bar.className = 'code-block-bar';
+  const dots = document.createElement('span'); dots.className = 'code-dots'; dots.setAttribute('aria-hidden', 'true');
+  for (let n = 0; n < 3; n++) dots.append(document.createElement('i'));
+  const langTag = document.createElement('span'); langTag.className = 'code-lang'; langTag.textContent = lang || 'code';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'code-copy'; copy.textContent = 'Copy';
+  copy.setAttribute('aria-label', 'Copy code to clipboard');
+  copy.onclick = async () => {
+    let label = 'Copy';
+    try { await navigator.clipboard.writeText(raw); label = 'Copied'; } catch { label = 'Failed'; }
+    copy.textContent = label;
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1400);
+  };
+  bar.append(dots, langTag, copy);
+  const body = document.createElement('div'); body.className = 'code-block-body';
+  const gutter = document.createElement('div'); gutter.className = 'code-gutter'; gutter.setAttribute('aria-hidden', 'true');
+  gutter.textContent = codeLines.map((_, index) => index + 1).join('\n');
+  const pre = document.createElement('pre'); pre.className = 'code-scroll';
+  const code = document.createElement('code');
+  if (lang && hljs.getLanguage(lang)) {
+    code.className = 'hljs language-' + lang;
+    code.innerHTML = hljs.highlight(raw, { language: lang, ignoreIllegals: true }).value;
+  } else {
+    code.className = 'hljs';
+    code.textContent = raw;
+  }
+  pre.append(code); body.append(gutter, pre); block.append(bar, body);
+  return block;
+}
 
 function addList(parent, lines, start) {
   const stack = [];
@@ -70,8 +138,7 @@ export function renderMarkdown(parent, source) {
         codeLines.push(lines[i++]);
       }
       if (i < lines.length) i++;
-      const pre = document.createElement('pre'), code = document.createElement('code');
-      code.textContent = codeLines.join('\n'); pre.append(code); parent.append(pre);
+      parent.append(codeBlock(codeLines, (f[2] || '').toLowerCase()));
     } else if (h) {
       const el = document.createElement('h' + h[1].length); inline(el, h[2]); parent.append(el); i++;
     } else if (rule(line)) {
