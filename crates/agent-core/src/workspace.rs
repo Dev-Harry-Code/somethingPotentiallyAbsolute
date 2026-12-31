@@ -71,13 +71,13 @@ impl Workspace {
         if let Some(parent) = file.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
         fs::write(file, content).map_err(|e| e.to_string())
     }
-    /// Permanently delete a workspace file (no Recycle Bin). Directories are refused.
+    /// Move a workspace file to the system Trash / Recycle Bin (recoverable). Directories are refused.
     pub fn delete(&self, path: &str) -> Result<()> {
         let file = self.resolve(path)?;
         if file == self.root { return Err("Expected a file path".into()); }
         let meta = fs::metadata(&file).map_err(|e| format!("Cannot delete {path}: {e}"))?;
         if !meta.is_file() { return Err(format!("{path} is not a file — only files can be deleted")); }
-        fs::remove_file(&file).map_err(|e| format!("Cannot delete {path}: {e}"))
+        trash::delete(&file).map_err(|e| format!("Cannot move {path} to the Recycle Bin: {e}"))
     }
     pub fn edit(&self, path: &str, old: &str, new: &str) -> Result<()> {
         let content = self.read(path)?;

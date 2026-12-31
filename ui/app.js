@@ -188,7 +188,7 @@ function renderApproval(outcome) {
   const detail = document.createElement('pre');
   detail.textContent = a.kind === 'run' ? JSON.stringify({program:a.program, args:a.args}, null, 2) :
     a.kind === 'edit' ? a.path + '\n\n− ' + a.old + '\n+ ' + a.new :
-    a.kind === 'delete' ? a.path + '\n\nThis permanently deletes the file. It does NOT go to the Recycle Bin.' :
+    a.kind === 'delete' ? a.path + '\n\nThe file is moved to the Recycle Bin — you can restore it from there.' :
     a.path + '\n\n' + a.content;
   const buttons = document.createElement('div'); buttons.className = 'actions';
   for (const [label, allow] of [['Decline',false],['Approve',true]]) {

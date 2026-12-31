@@ -17,7 +17,7 @@ Explore a workspace, discuss changes with a local or cloud model, and review pro
 - **Thinking view** — reasoning tokens (Ollama thinking models, or `reasoning_content` deltas) stream into a collapsible “Thinking” block, ChatGPT-style.
 - **Formatted while streaming** — the answer renders as Markdown (headings, lists, tables, code) live as tokens arrive, and the top bar shows the model’s token generation speed in tokens/sec.
 - **Workspace tools** — list and read text files, propose writes, exact-text edits, file deletion, and run approved commands.
-- **Approval workflow** — review each write, edit, delete, or command before execution; deletions are permanent (no Recycle Bin) and are styled as destructive.
+- **Approval workflow** — review each write, edit, delete, or command before execution; deletions move files to the Recycle Bin.
 - **Project sessions** — persistent conversations grouped by workspace.
 - **Desktop interface** — light and dark modes, four color themes, formatted Markdown replies, and a startup logo shimmer.
 - **File references** — attach local file paths to a prompt using the plus button.
