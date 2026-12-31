@@ -41,6 +41,8 @@ struct Settings {
     #[serde(default)] provider: String,
     #[serde(default = "default_context")] context_size: u32,
     #[serde(default)] permission_mode: String,
+    #[serde(default)] rules: String,
+    #[serde(default)] plan_mode: bool,
 }
 fn default_context() -> u32 { 8192 }
 impl Settings {
@@ -50,6 +52,8 @@ impl Settings {
             "turbo" => spa_agent_core::agent::ApprovalMode::Turbo,
             _ => spa_agent_core::agent::ApprovalMode::RequestReview,
         };
+        let rules = self.rules.clone();
+        let plan_mode = self.plan_mode;
         let provider = match self.provider.as_str() {
             "ollama" => Provider::Ollama,
             "" | "cloud" => Provider::OpenAiCompatible,
@@ -59,7 +63,7 @@ impl Settings {
             return Err("Set the model and URL in settings first.".into());
         }
         Ok(ModelConfig { base_url:self.base_url, model:self.model, api_key:self.api_key,
-            provider, context_size:self.context_size, approval_mode })
+            provider, context_size:self.context_size, approval_mode, rules, plan_mode })
     }
 }
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
@@ -72,7 +76,7 @@ fn save(app: &AppHandle, record: &Record) -> Result<(), String> {
     let data = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
     fs::write(folder(app)?.join(format!("{}.json", record.id)), data).map_err(|e| e.to_string())
 }
-fn view(record: &Record, outcome: Option<Outcome>, error: Option<String>) -> Value {
+fn view(record: &Record, outcome: Option<Outcome>, error: Option<String>, plan_ready: bool) -> Value {
     let messages: Vec<Value> = record.session.messages.iter().filter_map(|m| {
         let role = m["role"].as_str()?;
         let content = m["content"].as_str().unwrap_or("");
@@ -107,7 +111,7 @@ fn view(record: &Record, outcome: Option<Outcome>, error: Option<String>) -> Val
         }
     }
     json!({"id":record.id,"title":record.title,"workspace":record.workspace,"messages":messages,
-        "outcome":approval,"error":error})
+        "outcome":approval,"error":error,"planReady":plan_ready})
 }
 fn display_path(path: &std::path::Path) -> String {
     let s = path.to_string_lossy().into_owned();
@@ -134,7 +138,7 @@ async fn new_session(app: AppHandle, state: State<'_, AppState>, workspace: Stri
     let record = Record { id:format!("{t}-{}", std::process::id()), title:"New session".into(),
         workspace:display_path(ws.root()), updated:t, session:Session::default() };
     save(&app, &record)?;
-    let result = view(&record, None, None);
+    let result = view(&record, None, None, false);
     store.current = Some(record);
     Ok(result)
 }
@@ -182,7 +186,7 @@ async fn load_session(app: AppHandle, state: State<'_, AppState>, id: String) ->
     let bytes = fs::read(folder(&app)?.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
     let record: Record = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     Workspace::open(std::path::Path::new(&record.workspace))?;
-    let result = view(&record, None, None);
+    let result = view(&record, None, None, false);
     state.store.lock().await.current = Some(record);
     Ok(result)
 }
@@ -221,16 +225,18 @@ async fn submit(app: AppHandle, state: State<'_, AppState>, text: String, settin
     };
     let result = record.session.run(&ws, &config, &state.cancelled, &notify, &delta).await;
     record.updated = now(); save(&app, record)?;
-    Ok(match result { Ok(o) => view(record, Some(o), None), Err(e) => view(record, None, Some(e)) })
+    let plan_ready = config.plan_mode && std::path::Path::new(&record.workspace).join("PLAN.md").exists();
+    Ok(match result { Ok(o) => view(record, Some(o), None, plan_ready), Err(e) => view(record, None, Some(e), plan_ready) })
 }
 #[tauri::command]
-async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve: bool, settings: Settings, selection: Option<Vec<String>>) -> Result<Value, String> {
+async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve: bool, settings: Settings, selection: Option<Vec<String>>, always_allow: Option<String>) -> Result<Value, String> {
     let config = settings.config()?;
     let mut store = state.store.lock().await;
     let record = store.current.as_mut().ok_or("Open a workspace first")?;
     let ws = Workspace::open(std::path::Path::new(&record.workspace))?;
     begin_request(&state)?;
-    record.session.resolve_with_selection(&ws, &id, approve, selection).await?;
+    if let Some(kind) = always_allow.as_deref() { record.session.allow_kind(kind); }
+    record.session.resolve_with_selection(&ws, &id, approve, selection, &config).await?;
     let notify = |s: &str| { track_model(&state, &config, s); let _ = app.emit("agent-status", s); };
     let delta = |event: StreamDelta| match event {
         StreamDelta::Text(text) => { let _ = app.emit("agent-delta", json!({"kind":"text","text":text})); }
@@ -239,7 +245,8 @@ async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve:
     };
     let result = record.session.run(&ws, &config, &state.cancelled, &notify, &delta).await;
     record.updated = now(); save(&app, record)?;
-    Ok(match result { Ok(o) => view(record, Some(o), None), Err(e) => view(record, None, Some(e)) })
+    let plan_ready = config.plan_mode && std::path::Path::new(&record.workspace).join("PLAN.md").exists();
+    Ok(match result { Ok(o) => view(record, Some(o), None, plan_ready), Err(e) => view(record, None, Some(e), plan_ready) })
 }
 #[tauri::command]
 fn stop(state: State<'_, AppState>) { state.cancelled.store(true, Ordering::Relaxed); }

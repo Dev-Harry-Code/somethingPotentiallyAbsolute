@@ -79,6 +79,14 @@
     <div class="composer-area">
       <div id="notice" class="notice" hidden></div>
       <div id="approval" class="approval" hidden></div>
+      <div id="plan-ready" class="plan-ready" hidden>
+        <strong>Plan ready — PLAN.md written</strong>
+        <p>The agent drafted a plan in <code>PLAN.md</code> and stopped. Review it in the file explorer, then execute it or keep refining.</p>
+        <div class="actions">
+          <button type="button" id="plan-dismiss" class="secondary">Dismiss</button>
+          <button type="button" id="plan-execute" class="primary">Execute the plan</button>
+        </div>
+      </div>
       <form id="composer" class="composer">
         <textarea id="prompt" placeholder="Ask your coding agent anything…" rows="2" aria-label="Message"></textarea>
         <div id="attachment-list" class="attachment-list" aria-label="Attached file paths" hidden></div>
@@ -88,6 +96,7 @@
             <button type="button" id="attach" class="context-pill"><svg><use href="#folder"/></svg><span id="context-label">Open workspace</span></button>
           </div>
           <div class="composer-actions">
+            <button type="button" id="plan-mode" class="plan-pill" aria-pressed="false" title="Plan mode — the agent drafts a plan in PLAN.md and changes nothing until you approve it"><svg><use href="#layers"/></svg><span>Plan</span></button>
             <button type="button" id="permission-mode" class="mode-pill mode-request-review" title="Permission mode (applies to this conversation)" aria-haspopup="true" aria-expanded="false" aria-controls="permission-menu"><svg><use href="#shield"/></svg><span id="permission-mode-label">Request Review</span><svg class="caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
             <button id="send" class="send" type="submit" title="Send message"><svg><use href="#arrow"/></svg></button>
           </div>
@@ -165,6 +174,11 @@
       <label>API key<input id="api-key" type="password" autocomplete="off" placeholder="Enter your provider API key"></label>
       <p class="muted">The key stays in this window’s memory.</p>
     </section>
+    <h3 class="settings-section-title">Permissions</h3>
+    <label>Permission rules
+      <textarea id="permission-rules" rows="5" spellcheck="false" placeholder="deny command(sudo)&#10;deny write_file(.env)&#10;allow command(git status)&#10;allow delete_file(notes/*)"></textarea>
+    </label>
+    <p class="muted">One rule per line: <code>deny</code> or <code>allow</code>, then <code>command</code> / <code>write_file</code> / <code>edit_file</code> / <code>delete_file</code>, then a pattern. <code>*</code> matches everything for that tool. For commands, the pattern is a case-insensitive substring of the command line; for files, it matches the exact path, a folder prefix, or a bare file name. Deny always wins over allow — rules apply in every mode, including Turbo. Lines starting with # are comments.</p>
     <button class="primary" type="submit">Save settings</button>
   </form>
 </dialog>

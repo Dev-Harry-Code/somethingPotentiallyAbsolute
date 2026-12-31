@@ -460,3 +460,15 @@ dialog p { font-size: 12px; line-height: 1.5; }
 .permission-texts small { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
 .permission-item .tick { width: 16px; height: 16px; fill: none; stroke: var(--text); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; justify-self: end; margin-top: 3px; visibility: hidden; }
 .permission-item[aria-checked="true"] .tick { visibility: visible; }
+
+/* Plan mode + plan-ready card */
+.plan-pill { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--raised); color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.plan-pill svg { width: 15px; height: 15px; fill: currentColor; }
+.plan-pill:hover { color: var(--text); border-color: var(--line-strong); }
+.plan-pill[aria-pressed="true"] { color: #e3b341; border-color: #e3b34155; background: #e3b34112; }
+.plan-ready { border: 1px solid #e3b34144; background: #e3b34110; border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.plan-ready strong { color: #e3b341; }
+.plan-ready p { margin: 0; color: var(--muted); font-size: 13px; }
+.plan-ready code { background: var(--code); padding: 1px 5px; border-radius: 4px; }
+.plan-ready .actions { display: flex; gap: 8px; justify-content: flex-end; }
+.permission-rules { font-family: var(--mono); font-size: 12px; }

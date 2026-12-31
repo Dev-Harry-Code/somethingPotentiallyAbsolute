@@ -59,15 +59,40 @@ document.addEventListener('keydown', e => {
     renderPermissionMode();
   }
 });
+function renderPlanMode() {
+  const on = planMode();
+  const pill = $('plan-mode');
+  pill.setAttribute('aria-pressed', String(on));
+  pill.title = on ? 'Plan mode is ON — the agent only writes PLAN.md and changes nothing else. Click to turn off.' : 'Plan mode — the agent drafts a plan in PLAN.md and changes nothing until you approve it';
+}
+$('plan-mode').addEventListener('click', () => {
+  localStorage.setItem('spa-plan-mode', planMode() ? 'off' : 'on');
+  renderPlanMode();
+  notice(planMode() ? 'Plan mode on — the agent will draft PLAN.md and stop before changing anything.' : 'Plan mode off — the agent works normally.');
+});
+function planReady(view) {
+  $('plan-ready').hidden = !(view && view.planReady);
+}
+$('plan-execute').addEventListener('click', () => {
+  localStorage.setItem('spa-plan-mode', 'off');
+  renderPlanMode();
+  $('plan-ready').hidden = true;
+  $('prompt').value = 'The plan in PLAN.md is approved. Implement it now, following it step by step.';
+  $('composer').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+});
+$('plan-dismiss').addEventListener('click', () => { $('plan-ready').hidden = true; });
+function planMode() { return localStorage.getItem('spa-plan-mode') === 'on'; }
+function permissionRules() { return $('permission-rules').value; }
 function settings() {
   const provider = $('provider').value;
   if (provider === 'ollama') return {
     provider, baseUrl:$('ollama-url').value.trim(),
     model:$('ollama-model').value.trim(), apiKey:'', contextSize:Number($('context-size').value),
-    permissionMode: permissionMode()
+    permissionMode: permissionMode(), rules: permissionRules(), planMode: planMode()
   };
   return {provider, baseUrl:$('base-url').value.trim(), model:$('model').value.trim(),
-    apiKey:$('api-key').value.trim(), contextSize:8192, permissionMode: permissionMode()};
+    apiKey:$('api-key').value.trim(), contextSize:8192, permissionMode: permissionMode(),
+    rules: permissionRules(), planMode: planMode()};
 }
 function status(label, working = false) {
   $('status-text').textContent = label;
@@ -245,11 +270,17 @@ function renderApproval(outcome) {
     a.path + '\n\n' + a.content;
   const buttons = document.createElement('div'); buttons.className = 'actions';
   let approveBtn = null;
-  for (const [label, allow] of [['Decline',false],['Approve',true]]) {
+  const alwaysLabel = { write: 'Always allow writes', edit: 'Always allow edits', delete: 'Always allow deletes', run: 'Always allow commands' }[a.kind];
+  const buttonsSpec = [['Decline',false,null],['Approve',true,null]];
+  if (alwaysLabel) buttonsSpec.push([alwaysLabel, true, a.kind]);
+  for (const [label, allow, alwaysAllow] of buttonsSpec) {
     const button = document.createElement('button');
-    button.className = allow ? 'primary' + (a.kind === 'delete' ? ' danger' : '') : 'secondary';
-    button.textContent = label; button.onclick = () => decide(allow); buttons.append(button);
-    if (allow) approveBtn = button;
+    button.className = allow ? (alwaysAllow ? 'secondary always-allow' : 'primary' + (a.kind === 'delete' ? ' danger' : '')) : 'secondary';
+    button.textContent = label;
+    if (alwaysAllow) button.title = 'Approve this and every future one for the rest of this conversation';
+    button.onclick = () => decide(allow, alwaysAllow);
+    buttons.append(button);
+    if (allow && !alwaysAllow) approveBtn = button;
   }
   const parts = [title, detail];
   if (a.kind === 'write' && a.similar) {
@@ -301,7 +332,7 @@ function render(view) {
   $('workspace-name').textContent = shortName(view.workspace);
   $('workspace-name').title = view.workspace;
   $('context-label').textContent = shortName(view.workspace);
-  renderApproval(view.outcome); notice(view.error);
+  renderApproval(view.outcome); planReady(view); notice(view.error);
   if (view.outcome?.status === 'cancelled') notice('Agent stopped.');
   if (pending) status('Approval needed', true);
   scrollBottom();
@@ -460,17 +491,18 @@ $('composer').onsubmit = async e => {
   catch(e) { notice(String(e)); }
   finally { setBusy(false); if (pending) status('Approval needed',true); }
 };
-async function decide(approve) {
+async function decide(approve, alwaysAllow) {
   if (!pending || busy || !ready()) return;
   const id = pending.id;
   const command = {id, approve, settings:settings()};
+  if (alwaysAllow) command.alwaysAllow = alwaysAllow;
   if (approve && pending.action && pending.action.kind === 'delete') {
     const selection = deleteSelection();
     if (selection) command.selection = selection;
   }
   setBusy(true); status('Working',true); notice(''); resetTokenRate();
   $('approval').hidden = true;
-  try { render(await invoke('decide', command)); await refresh(); }
+  try { render(await invoke('decide', command)); await refresh(); if (alwaysAllow) notice('Always allowed for this conversation.'); }
   catch(e) { notice(String(e)); $('approval').hidden = false; }
   finally { setBusy(false); if (pending) status('Approval needed',true); }
 }
@@ -572,6 +604,7 @@ $('settings-form').onsubmit = e => {
   localStorage.setItem('spa-ollama-url', $('ollama-url').value);
   localStorage.setItem('spa-ollama-model', $('ollama-model').value);
   localStorage.setItem('spa-context-size', $('context-size').value);
+  localStorage.setItem('spa-permission-rules', $('permission-rules').value);
   modelLabel(); $('settings-dialog').close();
 };
 async function init() {
@@ -589,6 +622,7 @@ async function init() {
   placeholder.selected = true;
   select.append(placeholder);
   $('context-size').value = localStorage.getItem('spa-context-size') || '8192';
+  $('permission-rules').value = localStorage.getItem('spa-permission-rules') || '';
   providerChanged();
   modelLabel();
   if (!api) { notice('Open this interface in the Tauri desktop app to use the agent.'); return; }
@@ -609,3 +643,4 @@ async function init() {
 }
 init();
 renderPermissionMode();
+renderPlanMode();

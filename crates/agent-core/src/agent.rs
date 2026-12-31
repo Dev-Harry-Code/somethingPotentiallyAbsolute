@@ -1,7 +1,7 @@
 use crate::{ollama, workspace::{FileAction, Result, Workspace}};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, sync::atomic::{AtomicBool, Ordering}, time::Duration};
+use std::{collections::{HashSet, VecDeque}, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
 /// One piece of streamed output from the model. The `Thinking` variant carries
 /// reasoning tokens (qwen3 via Ollama, or `reasoning_content`-style deltas from
@@ -249,6 +249,9 @@ fn retry_delay(attempt: u32, retry_after: Option<u64>) -> Duration {
 pub struct Session {
     pub messages: Vec<Value>,
     pending: VecDeque<ToolCall>,
+    /// Per-conversation tool widenings from "Always allow" (write/edit/delete/run).
+    #[serde(default)]
+    pub allowed_kinds: HashSet<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct ToolCall { id: String, function: Function }
@@ -279,6 +282,10 @@ pub struct ModelConfig {
     pub provider: Provider,
     pub context_size: u32,
     pub approval_mode: ApprovalMode,
+    /// Newline-separated deny/allow rules, e.g. "deny command(sudo)". Deny wins over allow.
+    pub rules: String,
+    /// Plan mode: the agent drafts PLAN.md and changes nothing else until the plan is approved.
+    pub plan_mode: bool,
 }
 /// Antigravity-style permission presets: which actions may run without asking.
 fn approval_required(action: &FileAction, mode: ApprovalMode) -> bool {
@@ -341,6 +348,129 @@ fn action(call: &ToolCall) -> Result<Option<FileAction>> {
             args:serde_json::from_value(args["args"].clone()).map_err(|e| e.to_string())? }),
         _ => None,
     })
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict { Deny, Allow, Ask }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RuleTarget { Command, WriteFile, EditFile, DeleteFile }
+struct Rule { target: RuleTarget, pattern: String }
+
+/// Parse the user's deny/allow rules. Format, one per line (# comments allowed):
+///   deny|allow command(substring)   — matches anywhere in the command line, case-insensitive
+///   deny|allow write_file(path)     — exact path, a folder prefix (".env", ".github/"), or a bare file name
+///   deny|allow edit_file(path)      — same matching
+///   deny|allow delete_file(path)    — same matching
+/// "*" matches everything for that tool. Deny wins over allow; Ask is the default.
+fn parse_rules(src: &str) -> Vec<(bool, Rule)> {
+    let mut out = Vec::new();
+    for raw in src.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() { continue; }
+        let mut head = line.splitn(2, char::is_whitespace);
+        let dir = head.next().unwrap_or("").to_ascii_lowercase();
+        let rest = head.next().unwrap_or("").trim();
+        let deny = match dir.as_str() { "deny" => true, "allow" => false, _ => continue };
+        let (Some(o), Some(c)) = (rest.find('('), rest.rfind(')')) else { continue };
+        if c <= o { continue; }
+        let name = rest[..o].trim().to_ascii_lowercase();
+        let pattern = rest[o + 1..c].trim().to_ascii_lowercase();
+        let target = match name.as_str() {
+            "command" | "run" | "run_command" => RuleTarget::Command,
+            "write_file" | "write" => RuleTarget::WriteFile,
+            "edit_file" | "edit" => RuleTarget::EditFile,
+            "delete_file" | "delete" => RuleTarget::DeleteFile,
+            _ => continue,
+        };
+        if pattern.is_empty() { continue; }
+        out.push((deny, Rule { target, pattern }));
+    }
+    out
+}
+fn target_path(action: &FileAction) -> Option<String> {
+    let raw = match action {
+        FileAction::Write { path, .. } => path,
+        FileAction::Edit { path, .. } => path,
+        FileAction::Delete { .. } => "",
+        FileAction::Run { .. } => return None,
+    };
+    Some(raw.trim().replace('\', "/").trim_start_matches("./").to_ascii_lowercase())
+}
+fn rule_matches(rule: &Rule, action: &FileAction) -> bool {
+    let ok = match action {
+        FileAction::Run { .. } => rule.target == RuleTarget::Command,
+        FileAction::Write { .. } => rule.target == RuleTarget::WriteFile,
+        FileAction::Edit { .. } => rule.target == RuleTarget::EditFile,
+        FileAction::Delete { .. } => rule.target == RuleTarget::DeleteFile,
+    };
+    if !ok { return false; }
+    if rule.pattern == "*" { return true; }
+    match action {
+        FileAction::Run { program, args } => {
+            let cmd = format!("{} {}", program, args.join(" ")).trim().to_ascii_lowercase();
+            cmd.contains(&rule.pattern)
+        }
+        FileAction::Delete { paths } => paths.iter().any(|p| {
+            let path = p.trim().replace('\', "/").trim_start_matches("./").to_ascii_lowercase();
+            path == rule.pattern || path.starts_with(&format!("{}/", rule.pattern))
+                || path.rsplit('/').next() == Some(rule.pattern.as_str()) || path.ends_with(&format!("/{}", rule.pattern))
+        }),
+        _ => {
+            let path = target_path(action).unwrap_or_default();
+            path == rule.pattern || path.starts_with(&format!("{}/", rule.pattern))
+                || path.rsplit('/').next() == Some(rule.pattern.as_str()) || path.ends_with(&format!("/{}", rule.pattern))
+        }
+    }
+}
+fn rules_verdict(src: &str, action: &FileAction) -> Verdict {
+    let rules = parse_rules(src);
+    if rules.iter().any(|(deny, r)| *deny && rule_matches(r, action)) { return Verdict::Deny; }
+    if rules.iter().any(|(deny, r)| !*deny && rule_matches(r, action)) { return Verdict::Allow; }
+    Verdict::Ask
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate { RunNow, Ask, Block(&'static str) }
+/// Decide what happens to a gated action: hard block (deny rules / plan mode),
+/// run without asking (allow rule / preset / session widen), or ask the user.
+fn gate(action: &FileAction, config: &ModelConfig, session: &Session) -> Gate {
+    if rules_verdict(&config.rules, action) == Verdict::Deny {
+        return Gate::Block("Blocked by a deny rule. The agent was not allowed to do this — do not retry it.");
+    }
+    if config.plan_mode {
+        match action {
+            FileAction::Write { path, .. } | FileAction::Edit { path, .. } => {
+                let p = path.trim().replace('\', "/").to_ascii_lowercase();
+                if p != "plan.md" {
+                    return Gate::Block("Plan mode is on — the agent may only write PLAN.md until the plan is approved.");
+                }
+            }
+            _ => return Gate::Block("Plan mode is on — no files are changed and no commands run until the plan is approved."),
+        }
+        return Gate::RunNow; // PLAN.md itself never asks
+    }
+    if rules_verdict(&config.rules, action) == Verdict::Allow { return Gate::RunNow; }
+    if !approval_required(action, config.approval_mode) || session.kind_allowed(action) { return Gate::RunNow; }
+    Gate::Ask
+}
+impl Session {
+    /// Widen approvals for one tool kind ("write", "edit", "delete", "run") for this conversation.
+    pub fn allow_kind(&mut self, kind: &str) -> bool {
+        const OK: [&str; 4] = ["write", "edit", "delete", "run"];
+        let kind = kind.trim().to_ascii_lowercase();
+        if !OK.contains(&kind.as_str()) { return false; }
+        self.allowed_kinds.insert(kind);
+        true
+    }
+    fn action_kind(action: &FileAction) -> &'static str {
+        match action {
+            FileAction::Write { .. } => "write",
+            FileAction::Edit { .. } => "edit",
+            FileAction::Delete { .. } => "delete",
+            FileAction::Run { .. } => "run",
+        }
+    }
+    fn kind_allowed(&self, action: &FileAction) -> bool {
+        self.allowed_kinds.contains(Self::action_kind(action))
+    }
 }
 /// Collapse a leading run of consecutive delete_file calls in the pending queue into one
 /// logical batch: (number of calls in the run, their ids in order, merged unique paths).
@@ -435,11 +565,12 @@ impl Session {
         }
     }
     pub async fn resolve(&mut self, ws: &Workspace, id: &str, approve: bool) -> Result<()> {
-        self.resolve_with_selection(ws, id, approve, None).await
+        self.resolve_with_selection(ws, id, approve, None, &ModelConfig::default()).await
     }
     /// `selection`: the exact files to move to the Recycle Bin when approving a batch delete.
     /// Defaults to every path in the approved proposal. Ignored for other actions and for declines.
-    pub async fn resolve_with_selection(&mut self, ws: &Workspace, id: &str, approve: bool, selection: Option<Vec<String>>) -> Result<()> {
+    /// Deny rules and plan mode still apply even after approval (Deny > Ask > Allow).
+    pub async fn resolve_with_selection(&mut self, ws: &Workspace, id: &str, approve: bool, selection: Option<Vec<String>>, config: &ModelConfig) -> Result<()> {
         if let Some((count, ids, paths)) = delete_run(&self.pending) {
             if ids[0] != id { return Err("Action is no longer pending".into()); }
             let calls: Vec<ToolCall> = (0..count).map(|_| self.pending.pop_front().unwrap()).collect();
@@ -447,7 +578,13 @@ impl Session {
                 let chosen: Vec<String> = selection.unwrap_or(paths).into_iter()
                     .map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
                 if chosen.is_empty() { Err("No files were selected".to_string()) }
-                else { execute(ws, FileAction::Delete { paths: chosen }).await }
+                else {
+                    let action = FileAction::Delete { paths: chosen };
+                    match gate(&action, config, self) {
+                        Gate::Block(reason) => Err(reason.to_string()),
+                        _ => execute(ws, action).await,
+                    }
+                }
             } else { Err("User declined this action".into()) };
             for call in &calls { tool_result(self, &call.id, result.clone()); }
             return Ok(());
@@ -456,7 +593,13 @@ impl Session {
         if call.id != id { return Err("Action is no longer pending".into()); }
         let call = self.pending.pop_front().unwrap();
         let result = if approve {
-            match action(&call)? { Some(a) => execute(ws, a).await, None => read_tool(ws, &call) }
+            match action(&call)? {
+                Some(a) => match gate(&a, config, self) {
+                    Gate::Block(reason) => Err(reason.to_string()),
+                    _ => execute(ws, a).await,
+                },
+                None => read_tool(ws, &call),
+            }
         } else { Err("User declined this action".into()) };
         tool_result(self, &call.id, result);
         Ok(())
@@ -478,25 +621,39 @@ impl Session {
             while let Some(call) = self.pending.front() {
                 if let Some((_, ids, paths)) = delete_run(&self.pending) {
                     let action = FileAction::Delete { paths };
-                    if approval_required(&action, config.approval_mode) {
-                        return Ok(Outcome::Approval { id: ids[0].clone(), action });
+                    let count = ids.len();
+                    match gate(&action, config, self) {
+                        Gate::Ask => return Ok(Outcome::Approval { id: ids[0].clone(), action }),
+                        Gate::RunNow => {
+                            let calls: Vec<ToolCall> = (0..count).map(|_| self.pending.pop_front().unwrap()).collect();
+                            notify("Using delete_file");
+                            let result = execute(ws, action).await;
+                            for call in &calls { tool_result(self, &call.id, result.clone()); }
+                        }
+                        Gate::Block(reason) => {
+                            let calls: Vec<ToolCall> = (0..count).map(|_| self.pending.pop_front().unwrap()).collect();
+                            notify("Blocked delete_file");
+                            let result = Err(reason.to_string());
+                            for call in &calls { tool_result(self, &call.id, result.clone()); }
+                        }
                     }
-                    let calls: Vec<ToolCall> = (0..ids.len()).map(|_| self.pending.pop_front().unwrap()).collect();
-                    notify("Using delete_file");
-                    let result = execute(ws, action).await;
-                    for call in &calls { tool_result(self, &call.id, result.clone()); }
                     continue;
                 }
                 match action(call) {
-                    Ok(Some(action)) => {
-                        if approval_required(&action, config.approval_mode) {
-                            return Ok(Outcome::Approval { id:call.id.clone(), action });
+                    Ok(Some(action)) => match gate(&action, config, self) {
+                        Gate::Ask => return Ok(Outcome::Approval { id:call.id.clone(), action }),
+                        Gate::RunNow => {
+                            let call = self.pending.pop_front().unwrap();
+                            notify(&format!("Using {}", call.function.name));
+                            let result = execute(ws, action).await;
+                            tool_result(self, &call.id, result);
                         }
-                        let call = self.pending.pop_front().unwrap();
-                        notify(&format!("Using {}", call.function.name));
-                        let result = execute(ws, action).await;
-                        tool_result(self, &call.id, result);
-                    }
+                        Gate::Block(reason) => {
+                            let call = self.pending.pop_front().unwrap();
+                            notify(&format!("Blocked {}", call.function.name));
+                            tool_result(self, &call.id, Err(reason.to_string()));
+                        }
+                    },
                     _ => {
                         let call = self.pending.pop_front().unwrap();
                         notify(&format!("Using {}", call.function.name));
@@ -513,7 +670,11 @@ impl Session {
             } else {
                 format!("Files currently in the workspace (relative paths, call list_files or read_file for details):\n{}", file_list.join("\n"))
             };
+            let plan_section = if config.plan_mode {
+                "\n\nPLAN MODE is ON. Do NOT modify the project yet and do NOT run commands. Explore with list_files and read_file, then write ONE numbered implementation plan to PLAN.md with write_file (goal, file-by-file changes, verification steps, risks). If the user asks for changes, refine PLAN.md instead of applying them. When PLAN.md is written, summarize it in one or two sentences and stop."
+            } else { "" };
             let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nEditing rules — follow these exactly:\n- When the user asks you to change, fix, update, or edit a file that already exists, you MUST modify it IN PLACE with edit_file (read_file first), or write_file with the file's exact current path.\n- NEVER create a copy or variant of an existing file (no -v2, -new, -copy, -fixed, -updated, or '(1)' suffixes). If a file you need is not listed below or via list_files, ask before creating a new one.\n- If edit_file fails, read_file the file and retry with the exact text copied verbatim — never work around an edit failure by creating a new file.\n- Only use write_file to create a genuinely new file, or to fully rewrite an existing file at the same path.\n- delete_file moves files to the Recycle Bin (recoverable). Use it ONLY when the user explicitly asks to delete files — never to tidy up. When asked to delete MULTIPLE files ('delete all files', 'delete the old files'), FIRST reply with the list of files you will delete, then make a SINGLE delete_file call whose `paths` array contains ALL of them (e.g. paths: ["a.html", "b.css"]). NEVER delete files one at a time, and never split one delete request into several tool calls.\n\nWorkspace instructions:\n{}\n\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>(), workspace_overview);
+            let system = format!("{system}{plan_section}");
             let mut messages = vec![json!({"role":"system","content":system})];
             for message in &self.messages {
                 let mut message = message.clone();
