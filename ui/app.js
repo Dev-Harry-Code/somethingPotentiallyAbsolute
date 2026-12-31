@@ -40,7 +40,7 @@ function setBusy(value) {
 }
 function shortName(path) { return path.split(/[\\/]/).filter(Boolean).pop() || path; }
 function resetView() {
-  current = null; pending = null; expanded.clear(); resetStreaming();
+  current = null; pending = null; expanded.clear(); resetStreaming(); resetTokenRate();
   $('messages').replaceChildren();
   $('approval').replaceChildren(); $('approval').hidden = true;
   $('welcome').hidden = false; $('welcome').style.display = '';
@@ -101,7 +101,36 @@ function thinkingDetails(text, open = false) {
   return details;
 }
 let streamingBox = null, streamingThinking = null, streamingBody = null, thinkingHasText = false;
-function resetStreaming() { streamingBox = streamingThinking = streamingBody = null; thinkingHasText = false; }
+let streamingText = '', livePending = false;
+let rateChars = 0, rateStartedAt = 0, rateTimer = null;
+function resetStreaming() {
+  streamingBox = streamingThinking = streamingBody = null; thinkingHasText = false;
+  streamingText = ''; livePending = false;
+}
+function resetTokenRate() {
+  rateChars = 0; rateStartedAt = 0;
+  clearInterval(rateTimer); rateTimer = null;
+  $('token-rate').hidden = true;
+}
+function noteRateChars(text) {
+  rateChars += text.length;
+  if (!rateStartedAt) rateStartedAt = Date.now();
+  if (rateTimer) return;
+  rateTimer = setInterval(() => {
+    if (!rateStartedAt) return;
+    const elapsed = (Date.now() - rateStartedAt) / 1000;
+    const perSecond = (rateChars / 4) / elapsed;
+    const el = $('token-rate');
+    el.textContent = '≈ ' + perSecond.toFixed(1) + ' tok/s';
+    el.hidden = false;
+  }, 400);
+}
+function showFinalRate(tokensPerSecond, tokens) {
+  clearInterval(rateTimer); rateTimer = null;
+  const el = $('token-rate');
+  el.textContent = tokensPerSecond.toFixed(1) + ' tok/s · ' + tokens + ' tok';
+  el.hidden = false;
+}
 function appendDelta(kind, text) {
   if (!text) return;
   if (!streamingBox) {
@@ -113,14 +142,23 @@ function appendDelta(kind, text) {
     streamingBox.append(streamingThinking, streamingBody);
     $('messages').append(streamingBox);
   }
+  noteRateChars(text);
   if (kind === 'thinking') {
     streamingThinking.hidden = false; thinkingHasText = true;
     streamingThinking.querySelector('.thinking-body').textContent += text;
     status('Thinking', true);
   } else {
     if (thinkingHasText) streamingThinking.open = false;
-    streamingBody.textContent += text;
+    streamingText += text;
     status('Responding', true);
+    // Re-render the markdown on a short throttle so the answer looks formatted from the first tokens.
+    if (!livePending) {
+      livePending = true;
+      setTimeout(() => {
+        if (streamingBody) { streamingBody.replaceChildren(); renderMarkdown(streamingBody, streamingText); }
+        livePending = false;
+      }, 80);
+    }
   }
   scrollBottom();
 }
@@ -316,7 +354,7 @@ $('composer').onsubmit = async e => {
   const text = paths.length ? prompt + '\n\nAttached file paths (local references, contents not included):\n' + paths.join('\n') : prompt;
   notice(''); $('welcome').style.display = 'none'; message('user',text);
   attachments.clear(); renderAttachments();
-  $('prompt').value = ''; setBusy(true); status('Thinking',true); scrollBottom();
+  $('prompt').value = ''; setBusy(true); status('Thinking',true); resetTokenRate(); scrollBottom();
   try { render(await invoke('submit',{text,settings:settings()})); await refresh(); }
   catch(e) { notice(String(e)); }
   finally { setBusy(false); if (pending) status('Approval needed',true); }
@@ -324,7 +362,7 @@ $('composer').onsubmit = async e => {
 async function decide(approve) {
   if (!pending || busy || !ready()) return;
   const id = pending.id;
-  setBusy(true); status('Working',true); notice('');
+  setBusy(true); status('Working',true); notice(''); resetTokenRate();
   $('approval').hidden = true;
   try { render(await invoke('decide',{id,approve,settings:settings()})); await refresh(); }
   catch(e) { notice(String(e)); $('approval').hidden = false; }
@@ -398,6 +436,11 @@ async function init() {
     await api.event.listen('agent-delta', e => {
       const payload = e.payload || {};
       appendDelta(payload.kind === 'thinking' ? 'thinking' : 'text', String(payload.text ?? ''));
+    });
+    await api.event.listen('agent-stats', e => {
+      const payload = e.payload || {};
+      const tps = Number(payload.tokensPerSecond), tokens = Number(payload.tokens);
+      if (Number.isFinite(tps)) showFinalRate(tps, Number.isFinite(tokens) ? tokens : 0);
     });
     const rows = await invoke('list_sessions');
     if (rows.length) await load(rows[0].id); else await history();

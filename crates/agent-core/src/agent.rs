@@ -6,8 +6,14 @@ use std::{collections::VecDeque, sync::atomic::{AtomicBool, Ordering}, time::Dur
 /// One piece of streamed output from the model. The `Thinking` variant carries
 /// reasoning tokens (qwen3 via Ollama, or `reasoning_content`-style deltas from
 /// OpenAI-compatible providers); `Text` carries the visible answer deltas.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StreamDelta { Text(String), Thinking(String) }
+#[derive(Clone, Debug, PartialEq)]
+pub enum StreamDelta {
+    Text(String),
+    Thinking(String),
+    /// Emitted once when the stream completes: total completion tokens and
+    /// generation speed in tokens per second.
+    Stats { tokens: u64, tokens_per_second: f64 },
+}
 
 #[derive(Default)]
 struct Accum {
@@ -17,6 +23,8 @@ struct Accum {
     tool_calls: std::collections::BTreeMap<usize, (String, String, String)>,
     error: Option<String>,
     events: usize,
+    completion_tokens: Option<u64>,
+    tokens_per_second: Option<f64>,
 }
 
 fn push_tool(accum: &mut Accum, index: usize, id: Option<&str>, name: Option<&str>, arguments: Option<String>, final_call: bool) {
@@ -77,6 +85,17 @@ fn parse_stream_line(accum: &mut Accum, line: &str, delta: &(dyn Fn(StreamDelta)
     accum.events += 1;
     if let Some(error) = v["error"].as_str() { accum.error = Some(error.to_string()); return; }
     if let Some(error) = v["error"]["message"].as_str() { accum.error = Some(error.to_string()); return; }
+    // Token accounting: Ollama reports eval_count/eval_duration in the final chunk;
+    // OpenAI-compatible providers report usage when `stream_options` asked for it.
+    if let Some(tokens) = v["eval_count"].as_u64() {
+        accum.completion_tokens = Some(tokens);
+        if let Some(nanos) = v["eval_duration"].as_u64() {
+            if nanos > 0 { accum.tokens_per_second = Some(tokens as f64 / (nanos as f64 / 1e9)); }
+        }
+    }
+    if let Some(tokens) = v["usage"]["completion_tokens"].as_u64() {
+        accum.completion_tokens = Some(tokens);
+    }
     if let Some(choice) = v["choices"].as_array().and_then(|c| c.first()) {
         // Streamed deltas carry `delta`; a non-streaming server returns `message` instead.
         let is_delta = choice["delta"].is_object();
@@ -112,6 +131,7 @@ async fn stream_body(
     turn: usize,
     delta: &(dyn Fn(StreamDelta) + Send + Sync),
 ) -> Result<Value> {
+    let started = std::time::Instant::now();
     let mut accum = Accum::default();
     let mut raw: Vec<u8> = Vec::new();
     let mut pending: Vec<u8> = Vec::new();
@@ -135,6 +155,11 @@ async fn stream_body(
         return Ok(if config.provider == Provider::Ollama { ollama::normalize_response(body, turn)? } else { body });
     }
     if let Some(error) = accum.error { return Err(format!("Model API: {error}")); }
+    let elapsed = started.elapsed().as_secs_f64().max(0.001);
+    let estimated_tokens = ((accum.content.chars().count() + accum.thinking.chars().count()) / 4) as u64;
+    let tokens = accum.completion_tokens.unwrap_or(estimated_tokens);
+    let tokens_per_second = accum.tokens_per_second.unwrap_or(tokens as f64 / elapsed);
+    delta(StreamDelta::Stats { tokens, tokens_per_second });
     Ok(finish_body(config, turn, &accum))
 }
 
@@ -150,6 +175,7 @@ async fn request_model(
     let url = format!("{}{endpoint}", config.base_url.trim_end_matches('/'));
     let mut payload = payload.clone();
     let mut think_dropped = false;
+    let mut stream_opts_dropped = false;
     let mut attempts = 0;
     loop {
         attempts += 1;
@@ -175,20 +201,28 @@ async fn request_model(
             tokio::time::sleep(delay).await;
             continue;
         }
-        if status == reqwest::StatusCode::BAD_REQUEST && !think_dropped
-            && config.provider == Provider::Ollama
-            && payload.get("think").and_then(Value::as_bool) == Some(true) {
-            // Some Ollama models reject the `think` parameter; retry once without it.
+        if status == reqwest::StatusCode::BAD_REQUEST {
             let text = response.text().await.unwrap_or_default();
-            if text.to_lowercase().contains("think") {
+            let lower = text.to_lowercase();
+            // Some Ollama models reject the `think` parameter; retry once without it.
+            if !think_dropped && config.provider == Provider::Ollama
+                && payload.get("think").and_then(Value::as_bool) == Some(true) && lower.contains("think") {
                 if let Some(object) = payload.as_object_mut() { object.remove("think"); }
                 think_dropped = true;
                 notify("Model does not support thinking · continuing without it");
                 continue;
             }
+            // Some providers reject `stream_options`; retry once without it.
+            if !stream_opts_dropped && config.provider != Provider::Ollama
+                && payload.get("stream_options").is_some() && lower.contains("stream_options") {
+                if let Some(object) = payload.as_object_mut() { object.remove("stream_options"); }
+                stream_opts_dropped = true;
+                notify("Provider rejected stream options · continuing without them");
+                continue;
+            }
             let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let detail = body["error"]["message"].as_str().or_else(|| body["error"].as_str())
-                .map(str::to_owned).unwrap_or_else(|| text.chars().take(500).collect());
+                .map(str::to_owned).unwrap_or_else(|| if text.is_empty() { "Request failed".into() } else { text.chars().take(500).collect() });
             return Err(format!("Model API {status}: {detail}"));
         }
         if status.is_success() {
@@ -385,7 +419,7 @@ impl Session {
             let payload = if config.provider == Provider::Ollama {
                 ollama::chat_payload(&config.model, &messages, tools(), config.context_size)?
             } else {
-                json!({"model":config.model,"messages":messages,"tools":tools(),"stream":true})
+                json!({"model":config.model,"messages":messages,"tools":tools(),"stream":true,"stream_options":{"include_usage":true}})
             };
             let turn = self.messages.len();
             let body = tokio::select! {

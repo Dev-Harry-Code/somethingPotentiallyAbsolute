@@ -126,11 +126,19 @@ async fn streams_text_and_thinking_deltas() {
     let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}, &delta).await;
     assert!(matches!(outcome, Ok(Outcome::Done)));
     let deltas = deltas.into_inner().unwrap();
-    assert_eq!(deltas, vec![
+    assert_eq!(deltas[..3], vec![
         StreamDelta::Thinking("Let me think.".to_string()),
         StreamDelta::Text("Wor".to_string()),
         StreamDelta::Text("ld".to_string()),
     ]);
+    assert_eq!(deltas.len(), 4, "a final Stats delta is emitted");
+    match &deltas[3] {
+        StreamDelta::Stats { tokens, tokens_per_second } => {
+            assert_eq!(*tokens, 4, "estimated from streamed characters");
+            assert!(*tokens_per_second > 0.0);
+        }
+        other => panic!("expected Stats, got {other:?}"),
+    }
     let saved = session.messages.iter().find(|m| m["role"] == "assistant").unwrap();
     assert_eq!(saved["content"], "World");
     assert_eq!(saved["reasoning_content"], "Let me think.");

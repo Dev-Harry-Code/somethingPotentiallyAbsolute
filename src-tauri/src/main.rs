@@ -188,6 +188,7 @@ async fn submit(app: AppHandle, state: State<'_, AppState>, text: String, settin
     let delta = |event: StreamDelta| match event {
         StreamDelta::Text(text) => { let _ = app.emit("agent-delta", json!({"kind":"text","text":text})); }
         StreamDelta::Thinking(text) => { let _ = app.emit("agent-delta", json!({"kind":"thinking","text":text})); }
+        StreamDelta::Stats { tokens, tokens_per_second } => { let _ = app.emit("agent-stats", json!({"tokens":tokens,"tokensPerSecond":tokens_per_second})); }
     };
     let result = record.session.run(&ws, &config, &state.cancelled, &notify, &delta).await;
     record.updated = now(); save(&app, record)?;
@@ -205,6 +206,7 @@ async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve:
     let delta = |event: StreamDelta| match event {
         StreamDelta::Text(text) => { let _ = app.emit("agent-delta", json!({"kind":"text","text":text})); }
         StreamDelta::Thinking(text) => { let _ = app.emit("agent-delta", json!({"kind":"thinking","text":text})); }
+        StreamDelta::Stats { tokens, tokens_per_second } => { let _ = app.emit("agent-stats", json!({"tokens":tokens,"tokensPerSecond":tokens_per_second})); }
     };
     let result = record.session.run(&ws, &config, &state.cancelled, &notify, &delta).await;
     record.updated = now(); save(&app, record)?;

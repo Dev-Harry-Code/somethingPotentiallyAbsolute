@@ -15,6 +15,7 @@ Explore a workspace, discuss changes with a local or cloud model, and review pro
 
 - **Local and cloud models** — Ollama native chat and OpenAI-compatible Chat Completions, with streaming responses.
 - **Thinking view** — reasoning tokens (Ollama thinking models, or `reasoning_content` deltas) stream into a collapsible “Thinking” block, ChatGPT-style.
+- **Formatted while streaming** — the answer renders as Markdown (headings, lists, tables, code) live as tokens arrive, and the top bar shows the model’s token generation speed in tokens/sec.
 - **Workspace tools** — list and read text files, propose writes and exact-text edits, and run approved commands.
 - **Approval workflow** — review each write, edit, or command before execution.
 - **Project sessions** — persistent conversations grouped by workspace.
@@ -84,7 +85,7 @@ See [the architecture notes](docs/architecture.md) for the agent loop and worksp
 
 ## Version 0.1.0
 
-This initial release focuses on the desktop coding workflow. Responses are non-streaming, file operations handle UTF-8 text up to 512 KiB, and commands have a 60-second timeout. File attachments send paths only. Image understanding, terminal emulation, and full Pi extension parity are not implemented.
+This initial release focuses on the desktop coding workflow. Responses stream and render live, file operations handle UTF-8 text up to 512 KiB, and commands have a 60-second timeout. File attachments send paths only. Image understanding, terminal emulation, and full Pi extension parity are not implemented.
 
 ## Acknowledgements
 
