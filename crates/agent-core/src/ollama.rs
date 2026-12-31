@@ -3,10 +3,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashMap, time::Duration};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
 pub struct LocalModel {
     pub name: String,
+    #[serde(default)]
     pub size: u64,
+    /// Raw `details.parameter_size` from Ollama (e.g. "8.2B"), when reported.
+    #[serde(default)]
+    pub parameter_size: Option<String>,
+    #[serde(default)]
+    pub quantization_level: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TagsEntry {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    details: TagsDetails,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct TagsDetails {
+    #[serde(default)]
+    parameter_size: Option<String>,
+    #[serde(default)]
+    quantization_level: Option<String>,
 }
 
 pub async fn unload_model(base_url: &str, model: &str) -> Result<()> {
@@ -28,7 +51,13 @@ pub async fn list_models(base_url: &str) -> Result<Vec<LocalModel>> {
         .send().await.map_err(|e| format!("Cannot reach Ollama. Make sure it is running. {e}"))?;
     if !response.status().is_success() { return Err(format!("Ollama returned {}", response.status())); }
     let body: Value = response.json().await.map_err(|e| e.to_string())?;
-    serde_json::from_value(body["models"].clone()).map_err(|e| e.to_string())
+    let entries: Vec<TagsEntry> = serde_json::from_value(body["models"].clone()).map_err(|e| e.to_string())?;
+    Ok(entries.into_iter().map(|entry| LocalModel {
+        name: entry.name,
+        size: entry.size,
+        parameter_size: entry.details.parameter_size,
+        quantization_level: entry.details.quantization_level,
+    }).collect())
 }
 
 // The agent stores a common chat transcript. Translate it at the provider boundary.

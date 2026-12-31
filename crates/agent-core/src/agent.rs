@@ -279,10 +279,10 @@ pub enum Outcome {
 
 fn tools() -> Value {
     let definitions = [
-        ("list_files", "List files in a workspace directory. Empty path means root.", vec![("path", "string")]),
+        ("list_files", "List files in a workspace directory. Call this FIRST when the user refers to a file, to discover its exact path. Empty path means root.", vec![("path", "string")]),
         ("read_file", "Read a UTF-8 workspace file. Use optional line ranges for large files.", vec![("path", "string")]),
-        ("write_file", "Create or replace a workspace file. Requires user approval.", vec![("path", "string"), ("content", "string")]),
-        ("edit_file", "Replace one unique occurrence of text in a file. Requires approval.", vec![("path", "string"), ("old", "string"), ("new", "string")]),
+        ("write_file", "Create a NEW file, or fully replace the file at an EXISTING path (same path it already has). Never use a new or slightly different name (no -v2, -copy, -fixed…) to change a file that exists. Requires user approval.", vec![("path", "string"), ("content", "string")]),
+        ("edit_file", "Change an EXISTING file by replacing one unique occurrence of text. Use this whenever the user asks to change, fix, or update a file. Requires approval.", vec![("path", "string"), ("old", "string"), ("new", "string")]),
         ("run_command", "Run a program with arguments in the workspace. Requires approval.", vec![("program", "string"), ("args", "array")]),
         ("read_skill", "Read the instructions for an installed project skill.", vec![("name", "string")]),
     ];
@@ -409,7 +409,13 @@ impl Session {
             }
             notify("Thinking");
             let instructions = ws.read("AGENTS.md").unwrap_or_default();
-            let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nWorkspace instructions:\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>());
+            let file_list = ws.tree(150);
+            let workspace_overview = if file_list.is_empty() {
+                "The workspace has no files yet.".to_string()
+            } else {
+                format!("Files currently in the workspace (relative paths, call list_files or read_file for details):\n{}", file_list.join("\n"))
+            };
+            let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nEditing rules — follow these exactly:\n- When the user asks you to change, fix, update, or edit a file that already exists, you MUST modify it IN PLACE with edit_file (read_file first), or write_file with the file's exact current path.\n- NEVER create a copy or variant of an existing file (no -v2, -new, -copy, -fixed, -updated, or '(1)' suffixes). If a file you need is not listed below or via list_files, ask before creating a new one.\n- If edit_file fails, read_file the file and retry with the exact text copied verbatim — never work around an edit failure by creating a new file.\n- Only use write_file to create a genuinely new file, or to fully rewrite an existing file at the same path.\n\nWorkspace instructions:\n{}\n\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>(), workspace_overview);
             let mut messages = vec![json!({"role":"system","content":system})];
             for message in &self.messages {
                 let mut message = message.clone();

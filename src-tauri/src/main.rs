@@ -77,6 +77,22 @@ fn view(record: &Record, outcome: Option<Outcome>, error: Option<String>) -> Val
     }).collect();
     let approval = outcome.or_else(|| record.session.pending_action().ok().flatten()
         .map(|(id,action)| Outcome::Approval { id, action }));
+    // For a proposed write to a path that does not exist, look for a near-copy of an existing
+    // file (app.ts vs app-v2.ts) so the UI can warn that the agent should edit in place.
+    let similar = match &approval {
+        Some(Outcome::Approval { action: spa_agent_core::workspace::FileAction::Write { path, .. }, .. })
+            if !std::path::Path::new(&record.workspace).join(path).exists() =>
+        {
+            Workspace::open(std::path::Path::new(&record.workspace)).ok().and_then(|ws| ws.similar_file(path))
+        }
+        _ => None,
+    };
+    let mut approval = serde_json::to_value(&approval).ok();
+    if let Some(value) = &mut approval {
+        if let Some(found) = similar {
+            value["action"]["similar"] = json!(found);
+        }
+    }
     json!({"id":record.id,"title":record.title,"workspace":record.workspace,"messages":messages,
         "outcome":approval,"error":error})
 }

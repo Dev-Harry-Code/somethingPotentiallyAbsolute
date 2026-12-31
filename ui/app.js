@@ -192,7 +192,15 @@ function renderApproval(outcome) {
     const button = document.createElement('button'); button.className = allow ? 'primary' : 'secondary';
     button.textContent = label; button.onclick = () => decide(allow); buttons.append(button);
   }
-  panel.append(title, detail, buttons); panel.hidden = false;
+  if (a.kind === 'write' && a.similar) {
+    const warn = document.createElement('div');
+    warn.className = 'approval-warning';
+    warn.textContent = `A similar file already exists: ${a.similar}. This looks like a new copy of it. If you meant to change that file, press Decline and tell the agent to edit it in place.`;
+    panel.append(title, detail, warn, buttons);
+  } else {
+    panel.append(title, detail, buttons);
+  }
+  panel.hidden = false;
 }
 function render(view) {
   current = view; resetStreaming(); $('messages').replaceChildren();
@@ -337,8 +345,10 @@ $('new').onclick = async () => {
 };
 function ready() {
   const s = settings();
-  if ((s.provider !== 'ollama' && !s.apiKey) || !s.model || !s.baseUrl) {
-    $('settings-dialog').showModal(); return false;
+  if (!s.model || !s.baseUrl) {
+    notice(s.provider === 'ollama' ? 'Detect your Ollama models in Settings first.' : 'Enter a model ID in Settings first.');
+    try { $('settings-dialog').showModal(); } catch { /* dialog API unavailable (e.g. headless) */ }
+    return false;
   }
   return true;
 }
@@ -389,26 +399,74 @@ function providerChanged() {
   $('cloud-settings').querySelectorAll('input,select').forEach(el => el.disabled = local);
 }
 $('provider').onchange = providerChanged;
+function parseParam(size) {
+  if (!size) return 0;
+  const moe = String(size).match(/([\d.]+)\s*x\s*([\d.]+)\s*b/i);
+  if (moe) return parseFloat(moe[1]) * parseFloat(moe[2]);
+  const b = String(size).match(/([\d.]+)\s*b/i);
+  if (b) return parseFloat(b[1]);
+  const m = String(size).match(/([\d.]+)\s*m/i);
+  if (m) return parseFloat(m[1]) / 1000;
+  return 0;
+}
+function paramScore(model) {
+  const parsed = parseParam(model.parameter_size);
+  return parsed > 0 ? parsed : (model.size || 0) / 1e9;
+}
+function modelOptionLabel(model) {
+  const bits = [model.name];
+  if (model.parameter_size) bits.push(String(model.parameter_size).toUpperCase());
+  if (model.quantization_level) bits.push(model.quantization_level);
+  if (model.size) bits.push((model.size / 1e9).toFixed(1) + ' GB');
+  return bits.join(' · ');
+}
 $('refresh-models').onclick = async () => {
   if (!api) return;
   const info = $('ollama-info'); info.textContent = 'Connecting to Ollama…';
   $('refresh-models').disabled = true;
+  const select = $('ollama-model'); const previous = select.value;
   try {
     const models = await invoke('list_ollama_models',{baseUrl:$('ollama-url').value.trim()});
-    $('ollama-models').replaceChildren();
-    for (const model of models) {
-      const option = document.createElement('option'); option.value = model.name;
-      $('ollama-models').append(option);
+    select.replaceChildren();
+    if (!models.length) {
+      const option = document.createElement('option'); option.value = ''; option.textContent = 'No models installed — pull one first';
+      select.append(option); select.value = '';
+      info.textContent = 'No models found. Run e.g. ollama pull qwen3:8b in PowerShell, then detect again.';
+    } else {
+      for (const model of models) {
+        const option = document.createElement('option');
+        option.value = model.name; option.textContent = modelOptionLabel(model);
+        select.append(option);
+      }
+      const keep = previous && models.some(m => m.name === previous);
+      const best = models.reduce((a, b) => (paramScore(b) > paramScore(a) ? b : a));
+      select.value = keep ? previous : best.name;
+      info.textContent = keep
+        ? `Kept “${previous}”. ${models.length} model(s) available.`
+        : `Selected “${best.name}” — the largest installed model.`;
     }
-    info.textContent = models.length ? 'Installed models: ' + models.map(m => m.name).join(', ') :
-      'No models found. Run ollama pull qwen3:8b in PowerShell.';
-  } catch(e) { info.textContent = String(e); }
+    modelLabel();
+  } catch(e) {
+    select.replaceChildren();
+    const option = document.createElement('option'); option.value = ''; option.textContent = 'Detection failed — Ollama unreachable';
+    select.append(option); select.value = '';
+    info.textContent = 'Could not reach Ollama at ' + $('ollama-url').value.trim() + '. ' + String(e);
+    modelLabel();
+  }
   finally { $('refresh-models').disabled = false; }
 };
+$('ollama-url').addEventListener('change', () => {
+  const select = $('ollama-model');
+  select.replaceChildren();
+  const option = document.createElement('option'); option.value = ''; option.textContent = 'Server changed — detect models again';
+  select.append(option); select.value = '';
+  $('ollama-info').textContent = 'The Ollama URL changed — detect models again before sending.';
+  modelLabel();
+});
 function modelLabel() {
   const s = settings();
-  $('model-label').textContent = s.provider === 'ollama' ? 'Ollama · ' + (s.model || 'No model') :
-    s.apiKey ? s.model : 'Model not configured';
+  $('model-label').textContent = s.provider === 'ollama' ? 'Ollama · ' + (s.model || 'No model selected') :
+    s.model ? 'Cloud · ' + s.model : 'Model not configured';
 }
 $('settings-form').onsubmit = e => {
   e.preventDefault();
@@ -423,10 +481,17 @@ $('settings-form').onsubmit = e => {
 async function init() {
   $('provider').value = localStorage.getItem('spa-provider') ||
     (localStorage.getItem('spa-base-url') ? 'cloud' : 'ollama');
-  $('model').value = localStorage.getItem('spa-model') || 'gpt-4.1';
+  $('model').value = localStorage.getItem('spa-model') || '';
   $('base-url').value = localStorage.getItem('spa-base-url') || 'https://api.openai.com/v1';
   $('ollama-url').value = localStorage.getItem('spa-ollama-url') || 'http://127.0.0.1:11434';
-  $('ollama-model').value = localStorage.getItem('spa-ollama-model') || 'qwen3:8b';
+  const savedModel = localStorage.getItem('spa-ollama-model') || '';
+  const select = $('ollama-model');
+  select.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = savedModel;
+  placeholder.textContent = savedModel || 'No models — detect them in Settings';
+  placeholder.selected = true;
+  select.append(placeholder);
   $('context-size').value = localStorage.getItem('spa-context-size') || '8192';
   providerChanged();
   modelLabel();

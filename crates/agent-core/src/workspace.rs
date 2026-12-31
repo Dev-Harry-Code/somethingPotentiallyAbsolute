@@ -72,10 +72,71 @@ impl Workspace {
     }
     pub fn edit(&self, path: &str, old: &str, new: &str) -> Result<()> {
         let content = self.read(path)?;
-        if old.is_empty() || content.matches(old).count() != 1 {
-            return Err("Old text must occur exactly once".into());
+        if old.is_empty() {
+            return Err("Old text must not be empty. Read the file and copy the exact text you want to replace.".into());
+        }
+        let count = content.matches(old).count();
+        if count == 0 {
+            return Err(format!("Text not found in {path}. Read the file and copy the text EXACTLY, including indentation and newlines. Do not create a new file to work around this."));
+        }
+        if count > 1 {
+            return Err(format!("Text occurs {count} times in {path}. Include more surrounding lines so the match is unique."));
         }
         self.write(path, &content.replacen(old, new, 1))
+    }
+    /// Compact recursive listing of workspace files (relative paths, one per line when joined).
+    /// Skips generated/heavy directories and symlinks, caps depth and entry count. Used to orient
+    /// small models that would otherwise guess file names and create duplicates.
+    pub fn tree(&self, max_entries: usize) -> Vec<String> {
+        const SKIP: &[&str] = &[".git",".hg",".svn","node_modules","target",".next","dist","build",".venv","venv","__pycache__",".reverse-engineering",".idea",".vscode"];
+        fn walk(dir: &std::path::Path, prefix: &str, depth: usize, out: &mut Vec<String>, max: usize) {
+            if out.len() >= max || depth > 6 { return; }
+            let Ok(read) = fs::read_dir(dir) else { return };
+            let mut items: Vec<_> = read.flatten().collect();
+            items.sort_by_key(|item| item.file_name().to_string_lossy().to_lowercase());
+            for item in items {
+                if out.len() >= max { return; }
+                let name = item.file_name().to_string_lossy().into_owned();
+                if SKIP.contains(&name.as_str()) { continue; }
+                let Ok(ty) = item.file_type() else { continue };
+                if ty.is_symlink() { continue; }
+                let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+                if ty.is_dir() { walk(&item.path(), &rel, depth + 1, out, max); }
+                else { out.push(rel); }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, "", 0, &mut out, max_entries);
+        out
+    }
+    /// Normalized `stem.ext` for a path, with trailing duplicate markers removed
+    /// (`-v2`, `_copy`, `-fixed`, `(1)` …). Used for the near-copy detection below.
+    fn normalized_stem(path: &str) -> Option<String> {
+        let file = std::path::Path::new(path);
+        let mut stem = file.file_stem()?.to_string_lossy().to_lowercase();
+        loop {
+            let before = stem.clone();
+            for suffix in ["-v2","-v3","-v4","-v5","_v2","_v3","_v4","_v5","-copy","_copy","-new","_new","-old","_old","-fixed","_fixed","-updated","_updated","-final","_final","-draft","_draft","-backup","_backup","-bak","_bak","(1)","(2)","(3)","(4)"," 2"," 3"] {
+                if let Some(stripped) = stem.strip_suffix(suffix) {
+                    stem = stripped.trim_end_matches(['-','_',' ']).to_string();
+                }
+            }
+            if stem == before { break; }
+        }
+        match file.extension().map(|e| e.to_string_lossy().to_lowercase()) {
+            Some(ext) if !ext.is_empty() => Some(format!("{stem}.{ext}")),
+            _ => Some(stem),
+        }
+    }
+    /// If `path` does not exist but a file with the same normalized stem does (e.g. `app-v2.ts`
+    /// when `app.ts` exists), return that file's workspace-relative path. Used to warn the user
+    /// that the agent is about to create a near-copy of an existing file instead of editing it.
+    pub fn similar_file(&self, path: &str) -> Option<String> {
+        let target = Self::normalized_stem(path)?;
+        let files = self.tree(400);
+        if files.iter().any(|candidate| candidate == path) { return None; }
+        files.into_iter()
+            .find(|candidate| Self::normalized_stem(candidate).as_deref() == Some(target.as_str()))
     }
     pub fn skills(&self) -> Vec<String> {
         self.list(".agents/skills").unwrap_or_default().into_iter()

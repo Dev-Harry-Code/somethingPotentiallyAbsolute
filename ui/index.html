@@ -126,11 +126,10 @@
     <section id="local-settings">
       <label>Ollama server URL<input id="ollama-url" type="url" value="http://127.0.0.1:11434"></label>
       <label>Local model
-        <input id="ollama-model" list="ollama-models" value="qwen3:8b" autocomplete="off">
-        <datalist id="ollama-models"></datalist>
+        <select id="ollama-model"><option value="" selected>No models — detect them first</option></select>
       </label>
       <button id="refresh-models" class="secondary small-button" type="button">Detect installed models</button>
-      <p id="ollama-info" class="muted">Install the model with <code>ollama pull qwen3:8b</code>.</p>
+      <p id="ollama-info" class="muted">The list is empty until you detect models on the server. The largest installed model is selected automatically.</p>
       <label>Context window
         <select id="context-size"><option value="4096">4,096 tokens</option><option value="8192" selected>8,192 tokens</option><option value="16384">16,384 tokens</option><option value="32768">32,768 tokens</option></select>
       </label>
@@ -138,7 +137,7 @@
     </section>
     <section id="cloud-settings" hidden>
       <label>API base URL<input id="base-url" type="url" value="https://api.openai.com/v1"></label>
-      <label>Model ID<input id="model" value="gpt-4.1"></label>
+      <label>Model ID<input id="model" value="" autocomplete="off" placeholder="Any model your provider serves — e.g. gpt-4.1, claude-sonnet-4.5, llama-3.3-70b"></label>
       <label>API key<input id="api-key" type="password" autocomplete="off" placeholder="Enter your provider API key"></label>
       <p class="muted">The key stays in this window’s memory.</p>
     </section>

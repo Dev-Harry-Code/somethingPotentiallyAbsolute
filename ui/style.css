@@ -306,6 +306,7 @@ h1 { margin: 10px 0 8px; font-size: clamp(30px, 3.4vw, 46px); font-weight: 600; 
 .tool-result { margin: 8px 0; color: var(--muted); font-size: 12px; }
 .tool-result summary { cursor: pointer; }
 .notice, .approval { margin-bottom: 10px; padding: 11px 13px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--raised); font-size: 13px; overflow-wrap: anywhere; }
+.approval-warning { border: 1px solid #febc2e55; background: #febc2e14; color: #e8c468; border-radius: 8px; font-size: 12px; line-height: 1.5; padding: 8px 10px; margin: 8px 0; overflow-wrap: anywhere; }
 .approval pre { max-height: 210px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 .actions button, .primary { padding: 8px 13px; }
