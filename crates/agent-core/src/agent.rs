@@ -393,7 +393,7 @@ fn target_path(action: &FileAction) -> Option<String> {
         FileAction::Delete { .. } => "",
         FileAction::Run { .. } => return None,
     };
-    Some(raw.trim().replace('\', "/").trim_start_matches("./").to_ascii_lowercase())
+    Some(raw.trim().replace('\\', "/").trim_start_matches("./").to_ascii_lowercase())
 }
 fn rule_matches(rule: &Rule, action: &FileAction) -> bool {
     let ok = match action {
@@ -410,7 +410,7 @@ fn rule_matches(rule: &Rule, action: &FileAction) -> bool {
             cmd.contains(&rule.pattern)
         }
         FileAction::Delete { paths } => paths.iter().any(|p| {
-            let path = p.trim().replace('\', "/").trim_start_matches("./").to_ascii_lowercase();
+            let path = p.trim().replace('\\', "/").trim_start_matches("./").to_ascii_lowercase();
             path == rule.pattern || path.starts_with(&format!("{}/", rule.pattern))
                 || path.rsplit('/').next() == Some(rule.pattern.as_str()) || path.ends_with(&format!("/{}", rule.pattern))
         }),
@@ -438,7 +438,7 @@ fn gate(action: &FileAction, config: &ModelConfig, session: &Session) -> Gate {
     if config.plan_mode {
         match action {
             FileAction::Write { path, .. } | FileAction::Edit { path, .. } => {
-                let p = path.trim().replace('\', "/").to_ascii_lowercase();
+                let p = path.trim().replace('\\', "/").to_ascii_lowercase();
                 if p != "plan.md" {
                     return Gate::Block("Plan mode is on — the agent may only write PLAN.md until the plan is approved.");
                 }
