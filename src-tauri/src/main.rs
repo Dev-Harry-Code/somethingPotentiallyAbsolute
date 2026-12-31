@@ -116,9 +116,39 @@ fn list_sessions(app: AppHandle) -> Result<Vec<Value>, String> {
     records.sort_by_key(|r| std::cmp::Reverse(r.updated));
     Ok(records.iter().map(|r| json!({"id":r.id,"title":r.title,"workspace":r.workspace,"updated":r.updated})).collect())
 }
+fn valid_session_id(id: &str) -> bool { !id.is_empty() && id.chars().all(|c| c.is_ascii_digit() || c == '-') }
+#[tauri::command]
+async fn delete_session(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    if !valid_session_id(&id) { return Err("Invalid session".into()); }
+    let path = folder(&app)?.join(format!("{id}.json"));
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    }
+    let mut store = state.store.lock().await;
+    if store.current.as_ref().is_some_and(|record| record.id == id) { store.current = None; }
+    Ok(true)
+}
+#[tauri::command]
+async fn delete_workspace_sessions(app: AppHandle, state: State<'_, AppState>, workspace: String) -> Result<usize, String> {
+    let mut removed = 0usize;
+    for entry in fs::read_dir(folder(&app)?).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") { continue; }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else { continue };
+        if record.workspace != workspace { continue; }
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+        removed += 1;
+    }
+    let mut store = state.store.lock().await;
+    if store.current.as_ref().is_some_and(|record| record.workspace == workspace) { store.current = None; }
+    Ok(removed)
+}
 #[tauri::command]
 async fn load_session(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<Value, String> {
-    if !id.chars().all(|c| c.is_ascii_digit() || c == '-') || id.is_empty() { return Err("Invalid session".into()); }
+    if !valid_session_id(&id) { return Err("Invalid session".into()); }
     let bytes = fs::read(folder(&app)?.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
     let record: Record = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     Workspace::open(std::path::Path::new(&record.workspace))?;
@@ -175,7 +205,7 @@ async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve:
 fn stop(state: State<'_, AppState>) { state.cancelled.store(true, Ordering::Relaxed); }
 fn main() {
     tauri::Builder::default().manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![pick_folder,pick_attachments,new_session,list_sessions,load_session,list_files,read_file,list_ollama_models,submit,decide,stop])
+        .invoke_handler(tauri::generate_handler![pick_folder,pick_attachments,new_session,list_sessions,load_session,delete_session,delete_workspace_sessions,list_files,read_file,list_ollama_models,submit,decide,stop])
         .build(tauri::generate_context!()).expect("error building application")
         .run(|app, event| {
             if let tauri::RunEvent::ExitRequested { api, .. } = event {

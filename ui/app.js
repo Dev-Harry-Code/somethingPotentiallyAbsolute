@@ -39,6 +39,37 @@ function setBusy(value) {
   if (!value) status('Idle');
 }
 function shortName(path) { return path.split(/[\\/]/).filter(Boolean).pop() || path; }
+function resetView() {
+  current = null; pending = null; expanded.clear();
+  $('messages').replaceChildren();
+  $('approval').replaceChildren(); $('approval').hidden = true;
+  $('welcome').hidden = false; $('welcome').style.display = '';
+  $('workspace-name').textContent = 'No folder open';
+  $('workspace-name').removeAttribute('title');
+  $('context-label').textContent = 'Open workspace';
+  notice('');
+}
+// Two-step inline delete button: first click arms it, second click confirms. Reverts on its own after a few seconds.
+function armConfirm(button, confirmLabel, action) {
+  if (button.dataset.armed === 'true') {
+    clearTimeout(Number(button.dataset.timer));
+    button.dataset.armed = 'false';
+    button.classList.remove('confirming');
+    button.textContent = '';
+    button.append(icon('trash'));
+    action();
+    return;
+  }
+  button.dataset.armed = 'true';
+  button.classList.add('confirming');
+  button.textContent = confirmLabel;
+  button.dataset.timer = String(setTimeout(() => {
+    button.dataset.armed = 'false';
+    button.classList.remove('confirming');
+    button.textContent = '';
+    button.append(icon('trash'));
+  }, 4000));
+}
 function renderAttachments() {
   const list = $('attachment-list');
   list.replaceChildren();
@@ -125,16 +156,50 @@ async function history() {
     heading.title = workspace;
     const name = document.createElement('span'); name.textContent = shortName(workspace);
     const count = document.createElement('small'); count.textContent = String(sessions.length);
-    heading.append(icon('folder'), name, count);
+    const projectDelete = document.createElement('button');
+    projectDelete.type = 'button'; projectDelete.className = 'project-delete icon-button';
+    projectDelete.title = 'Delete all chats in this project';
+    projectDelete.setAttribute('aria-label', 'Delete all chats in this project');
+    projectDelete.append(icon('trash'));
+    projectDelete.onclick = e => {
+      e.preventDefault(); e.stopPropagation();
+      if (busy) return;
+      armConfirm(projectDelete, 'Delete all?', async () => {
+        try {
+          await invoke('delete_workspace_sessions', { workspace });
+          if (current?.workspace === workspace) resetView();
+          await refresh();
+        } catch (err) { notice(String(err)); }
+      });
+    };
+    heading.append(icon('folder'), name, count, projectDelete);
     heading.onclick = () => projectExpanded.set(workspace, !group.open);
     const list = document.createElement('div'); list.className = 'project-sessions';
-    for (const row of sessions) {
-      const btn = document.createElement('button'); btn.className = 'history-row' + (row.id === current?.id ? ' active' : '');
-      if (row.id === current?.id) btn.setAttribute('aria-current', 'true');
-      const label = document.createElement('span'); label.textContent = row.title;
-      btn.append(icon('chat'), label); btn.title = row.title;
-      btn.onclick = () => load(row.id); list.append(btn);
-    }
+      for (const row of sessions) {
+        const wrap = document.createElement('div'); wrap.className = 'history-row-wrap';
+        const btn = document.createElement('button'); btn.className = 'history-row' + (row.id === current?.id ? ' active' : '');
+        if (row.id === current?.id) btn.setAttribute('aria-current', 'true');
+        const label = document.createElement('span'); label.textContent = row.title;
+        const rowDelete = document.createElement('button');
+        rowDelete.type = 'button'; rowDelete.className = 'row-delete icon-button';
+        rowDelete.title = 'Delete chat';
+        rowDelete.setAttribute('aria-label', 'Delete chat: ' + row.title);
+        rowDelete.append(icon('trash'));
+        rowDelete.onclick = e => {
+          e.stopPropagation();
+          if (busy) return;
+          armConfirm(rowDelete, 'Delete?', async () => {
+            try {
+              await invoke('delete_session', { id: row.id });
+              if (current?.id === row.id) resetView();
+              await refresh();
+            } catch (err) { notice(String(err)); }
+          });
+        };
+        btn.append(icon('chat'), label); btn.title = row.title;
+        btn.onclick = () => load(row.id);
+        wrap.append(btn, rowDelete); list.append(wrap);
+      }
     group.append(heading, list); $('history').append(group);
   }
 }

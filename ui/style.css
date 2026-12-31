@@ -151,6 +151,13 @@ kbd { margin-left: auto; color: var(--quiet); font-size: 10px; font-weight: 400;
 .project-group summary small { margin-left: auto; color: var(--quiet); font: 10px var(--mono); }
 .project-sessions { margin: 2px 0 9px 14px; padding-left: 7px; border-left: 1px solid var(--line-strong); }
 .history-row { width: 100%; }
+.history-row-wrap { display: flex; align-items: center; gap: 2px; }
+.history-row-wrap .history-row { flex: 1; min-width: 0; width: auto; }
+.row-delete, .project-delete { padding: 4px; opacity: 0.65; }
+.row-delete:hover, .project-delete:hover { opacity: 1; color: #f87171; background: var(--hover); }
+.row-delete:focus-visible, .project-delete:focus-visible { opacity: 1; }
+.row-delete.confirming, .project-delete.confirming { opacity: 1; color: #f87171; border-color: #f87171; padding: 4px 8px; font-size: 11px; }
+.project-delete { margin-left: 2px; }
 .file-panel {
   width: 255px; flex: 0 0 255px; min-height: 0; display: flex; flex-direction: column;
   margin: 7px 8px 8px 0; border: 1px solid var(--line); border-radius: 12px;
