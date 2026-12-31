@@ -40,10 +40,16 @@ struct Settings {
     base_url: String, model: String, api_key: String,
     #[serde(default)] provider: String,
     #[serde(default = "default_context")] context_size: u32,
+    #[serde(default)] permission_mode: String,
 }
 fn default_context() -> u32 { 8192 }
 impl Settings {
     fn config(self) -> Result<ModelConfig, String> {
+        let approval_mode = match self.permission_mode.as_str() {
+            "auto" => spa_agent_core::agent::ApprovalMode::Auto,
+            "turbo" => spa_agent_core::agent::ApprovalMode::Turbo,
+            _ => spa_agent_core::agent::ApprovalMode::RequestReview,
+        };
         let provider = match self.provider.as_str() {
             "ollama" => Provider::Ollama,
             "" | "cloud" => Provider::OpenAiCompatible,
@@ -53,7 +59,7 @@ impl Settings {
             return Err("Set the model and URL in settings first.".into());
         }
         Ok(ModelConfig { base_url:self.base_url, model:self.model, api_key:self.api_key,
-            provider, context_size:self.context_size })
+            provider, context_size:self.context_size, approval_mode })
     }
 }
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }

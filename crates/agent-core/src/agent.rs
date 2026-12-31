@@ -261,6 +261,16 @@ pub enum Provider {
     OpenAiCompatible,
     Ollama,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ApprovalMode {
+    /// Ask before every file change and command (default).
+    #[default]
+    RequestReview,
+    /// File changes run automatically; commands still ask.
+    Auto,
+    /// Everything runs without asking (deletes still go to the Recycle Bin).
+    Turbo,
+}
 #[derive(Clone, Default)]
 pub struct ModelConfig {
     pub base_url: String,
@@ -268,6 +278,15 @@ pub struct ModelConfig {
     pub api_key: String,
     pub provider: Provider,
     pub context_size: u32,
+    pub approval_mode: ApprovalMode,
+}
+/// Antigravity-style permission presets: which actions may run without asking.
+fn approval_required(action: &FileAction, mode: ApprovalMode) -> bool {
+    match mode {
+        ApprovalMode::RequestReview => true,
+        ApprovalMode::Auto => matches!(action, FileAction::Run { .. }),
+        ApprovalMode::Turbo => false,
+    }
 }
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -458,10 +477,26 @@ impl Session {
             if cancelled.load(Ordering::Relaxed) { self.cancel_pending(); return Ok(Outcome::Cancelled); }
             while let Some(call) = self.pending.front() {
                 if let Some((_, ids, paths)) = delete_run(&self.pending) {
-                    return Ok(Outcome::Approval { id: ids[0].clone(), action: FileAction::Delete { paths } });
+                    let action = FileAction::Delete { paths };
+                    if approval_required(&action, config.approval_mode) {
+                        return Ok(Outcome::Approval { id: ids[0].clone(), action });
+                    }
+                    let calls: Vec<ToolCall> = (0..ids.len()).map(|_| self.pending.pop_front().unwrap()).collect();
+                    notify("Using delete_file");
+                    let result = execute(ws, action).await;
+                    for call in &calls { tool_result(self, &call.id, result.clone()); }
+                    continue;
                 }
                 match action(call) {
-                    Ok(Some(action)) => return Ok(Outcome::Approval { id:call.id.clone(), action }),
+                    Ok(Some(action)) => {
+                        if approval_required(&action, config.approval_mode) {
+                            return Ok(Outcome::Approval { id:call.id.clone(), action });
+                        }
+                        let call = self.pending.pop_front().unwrap();
+                        notify(&format!("Using {}", call.function.name));
+                        let result = execute(ws, action).await;
+                        tool_result(self, &call.id, result);
+                    }
                     _ => {
                         let call = self.pending.pop_front().unwrap();
                         notify(&format!("Using {}", call.function.name));

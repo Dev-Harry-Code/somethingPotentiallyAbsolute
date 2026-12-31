@@ -25,6 +25,9 @@
   <symbol id="trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1.1 13a2 2 0 0 0 2 1.9h5.8a2 2 0 0 0 2-1.9L18 7M9 7V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v2"/></symbol>
   <symbol id="code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16"/></symbol>
   <symbol id="spark" viewBox="0 0 24 24"><path d="m12 2 2.3 7.7L22 12l-7.7 2.3L12 22l-2.3-7.7L2 12l7.7-2.3z"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.4 3 7.4 7 9 4-1.6 7-4.6 7-9V6z"/></symbol>
+  <symbol id="bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
   <symbol id="layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
 </svg>
 <header id="window-bar" class="window-bar" aria-label="Window toolbar">
@@ -84,7 +87,28 @@
             <button type="button" id="attach-files" class="attach-button" title="Attach file paths" aria-label="Attach file paths"><svg><use href="#plus"/></svg></button>
             <button type="button" id="attach" class="context-pill"><svg><use href="#folder"/></svg><span id="context-label">Open workspace</span></button>
           </div>
-          <button id="send" class="send" type="submit" title="Send message"><svg><use href="#arrow"/></svg></button>
+          <div class="composer-actions">
+            <button type="button" id="permission-mode" class="mode-pill mode-request-review" title="Permission mode (applies to this conversation)" aria-haspopup="true" aria-expanded="false" aria-controls="permission-menu"><svg><use href="#shield"/></svg><span id="permission-mode-label">Request Review</span><svg class="caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+            <button id="send" class="send" type="submit" title="Send message"><svg><use href="#arrow"/></svg></button>
+          </div>
+        </div>
+        <div id="permission-menu" class="permission-menu" role="menu" aria-label="Permissions" hidden>
+          <div class="permission-head">Permissions<span class="permission-sub">This conversation</span></div>
+          <button class="permission-item" type="button" role="menuitemradio" data-mode="request-review" aria-checked="true">
+            <svg><use href="#shield"/></svg>
+            <span class="permission-texts"><strong>Request Review</strong><small>Ask before every file change and command. Deletes always need approval and go to the Recycle Bin.</small></span>
+            <svg class="tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>
+          </button>
+          <button class="permission-item" type="button" role="menuitemradio" data-mode="auto" aria-checked="false">
+            <svg><use href="#spark"/></svg>
+            <span class="permission-texts"><strong>Auto</strong><small>File changes run automatically. Commands still ask for your approval.</small></span>
+            <svg class="tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>
+          </button>
+          <button class="permission-item" type="button" role="menuitemradio" data-mode="turbo" aria-checked="false">
+            <svg><use href="#bolt"/></svg>
+            <span class="permission-texts"><strong>Turbo</strong><small>Everything runs without asking — commands included. Deletes still go to the Recycle Bin.</small></span>
+            <svg class="tick" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>
+          </button>
         </div>
       </form>
       <div class="footnote"><span>Enter to send · Shift + Enter for a new line</span><span id="model-label">Model not configured</span></div>

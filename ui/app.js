@@ -15,14 +15,59 @@ const icon = name => {
 function notice(message) {
   $('notice').textContent = message || ''; $('notice').hidden = !message;
 }
+const PERMISSION_MODES = {
+  'request-review': { label: 'Request Review', icon: 'shield', cls: 'mode-request-review' },
+  'auto':           { label: 'Auto',           icon: 'spark',  cls: 'mode-auto' },
+  'turbo':          { label: 'Turbo',          icon: 'bolt',   cls: 'mode-turbo' },
+};
+function permissionMode() { return localStorage.getItem('spa-permission-mode') || 'request-review'; }
+function renderPermissionMode() {
+  const mode = permissionMode();
+  const cfg = PERMISSION_MODES[mode] || PERMISSION_MODES['request-review'];
+  const pill = $('permission-mode');
+  pill.className = 'mode-pill ' + cfg.cls;
+  pill.innerHTML = '<svg><use href="#' + cfg.icon + '"></use></svg><span id="permission-mode-label">' + cfg.label + '</span><svg class="caret" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>';
+  pill.setAttribute('aria-expanded', String(!$('permission-menu').hidden));
+  for (const item of $('permission-menu').querySelectorAll('.permission-item')) {
+    const on = item.dataset.mode === mode;
+    item.setAttribute('aria-checked', String(on));
+  }
+}
+$('permission-mode').addEventListener('click', e => {
+  e.stopPropagation();
+  const menu = $('permission-menu');
+  menu.hidden = !menu.hidden;
+  renderPermissionMode();
+});
+$('permission-menu').addEventListener('click', e => {
+  const item = e.target.closest('.permission-item');
+  if (!item) return;
+  localStorage.setItem('spa-permission-mode', item.dataset.mode);
+  $('permission-menu').hidden = true;
+  renderPermissionMode();
+});
+document.addEventListener('click', e => {
+  if (!$('permission-menu').hidden && !$('permission-menu').contains(e.target) && e.target.id !== 'permission-mode' && !$('permission-mode').contains(e.target)) {
+    $('permission-menu').hidden = true;
+    renderPermissionMode();
+  }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('permission-menu').hidden) {
+    $('permission-menu').hidden = true;
+    $('permission-mode').focus();
+    renderPermissionMode();
+  }
+});
 function settings() {
   const provider = $('provider').value;
   if (provider === 'ollama') return {
     provider, baseUrl:$('ollama-url').value.trim(),
-    model:$('ollama-model').value.trim(), apiKey:'', contextSize:Number($('context-size').value)
+    model:$('ollama-model').value.trim(), apiKey:'', contextSize:Number($('context-size').value),
+    permissionMode: permissionMode()
   };
   return {provider, baseUrl:$('base-url').value.trim(), model:$('model').value.trim(),
-    apiKey:$('api-key').value.trim(), contextSize:8192};
+    apiKey:$('api-key').value.trim(), contextSize:8192, permissionMode: permissionMode()};
 }
 function status(label, working = false) {
   $('status-text').textContent = label;
@@ -563,3 +608,4 @@ async function init() {
   } catch(e) { notice(String(e)); }
 }
 init();
+renderPermissionMode();

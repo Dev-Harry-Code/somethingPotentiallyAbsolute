@@ -1,4 +1,4 @@
-use spa_agent_core::{agent::{ModelConfig, Outcome, Session}, workspace::Workspace};
+use spa_agent_core::{agent::{ApprovalMode, ModelConfig, Outcome, Session}, workspace::Workspace};
 use std::{io::{Read, Write}, net::TcpListener, sync::atomic::AtomicBool, thread};
 use serde_json::{json, Value};
 
@@ -243,6 +243,52 @@ async fn delete_approval_selection_trashes_only_the_ticked_files() {
     assert!(!root.join("trash-me.txt").exists(), "the ticked file is moved to the Recycle Bin");
     assert!(root.join("keep-me.txt").exists(), "an un-ticked file is left alone");
     assert!(matches!(session.run(&ws, &config, &cancelled, &|_| {}, &|_| {}).await.unwrap(), Outcome::Done));
+    server.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn auto_mode_executes_file_actions_without_approval() {
+    let root = std::env::temp_dir().join(format!("spa-auto-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("auto-gone.txt"), "gone").unwrap();
+    let ws = Workspace::open(&root).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for response in [
+            json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"call-1","type":"function","function":{"name":"delete_file",
+                    "arguments":json!({"paths":["auto-gone.txt"]}).to_string()}}
+            ]}}]}),
+            json!({"choices":[{"message":{"role":"assistant","content":"Done"}}]}),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = stream.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buffer[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    assert!(headers.starts_with("POST /chat/completions"));
+                    let len = headers.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap();
+                    if bytes.len() >= end + 4 + len { break; }
+                }
+            }
+            let body = serde_json::to_string::<Value>(&response).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+        }
+    });
+    let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(),
+        approval_mode: ApprovalMode::Auto, ..Default::default() };
+    let mut session = Session::default();
+    session.add_user("delete auto-gone.txt".into()).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let outcome = session.run(&ws, &config, &cancelled, &|_| {}, &|_| {}).await.unwrap();
+    assert!(matches!(outcome, Outcome::Done), "Auto mode must not pause for file actions");
+    assert!(!root.join("auto-gone.txt").exists(), "Auto mode executes the delete without approval");
     server.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
