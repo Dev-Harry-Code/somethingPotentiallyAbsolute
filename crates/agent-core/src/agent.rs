@@ -404,6 +404,19 @@ fn rule_matches(rule: &Rule, action: &FileAction) -> bool {
     };
     if !ok { return false; }
     if rule.pattern == "*" { return true; }
+    // Minimal glob: "*.env" matches any name ending in .env (e.g. keep.env, config/prod.env).
+    if let Some(suffix) = rule.pattern.strip_prefix('*') {
+        return match action {
+            FileAction::Run { program, args } => {
+                let cmd = format!("{} {}", program, args.join(" ")).trim().to_ascii_lowercase();
+                cmd.ends_with(suffix)
+            }
+            FileAction::Delete { paths } => paths.iter().any(|p| {
+                p.trim().replace('\\', "/").trim_start_matches("./").to_ascii_lowercase().ends_with(suffix)
+            }),
+            _ => target_path(action).map(|p| p.ends_with(suffix)).unwrap_or(false),
+        };
+    }
     match action {
         FileAction::Run { program, args } => {
             let cmd = format!("{} {}", program, args.join(" ")).trim().to_ascii_lowercase();

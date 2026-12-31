@@ -374,7 +374,7 @@ async fn deny_rule_blocks_even_in_turbo() {
         }
     });
     let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(),
-        approval_mode: ApprovalMode::Turbo, rules: "deny delete_file(.env)".into(), ..Default::default() };
+        approval_mode: ApprovalMode::Turbo, rules: "deny delete_file(*.env)".into(), ..Default::default() };
     let mut session = Session::default();
     session.add_user("delete keep.env".into()).unwrap();
     let cancelled = AtomicBool::new(false);
