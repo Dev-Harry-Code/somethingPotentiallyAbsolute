@@ -86,10 +86,18 @@ fn view(record: &Record, outcome: Option<Outcome>, error: Option<String>) -> Val
         }
         _ => None,
     };
+    let files = match &approval {
+        Some(Outcome::Approval { action: spa_agent_core::workspace::FileAction::Delete { .. }, .. }) =>
+            Workspace::open(std::path::Path::new(&record.workspace)).ok().map(|ws| ws.tree(300)),
+        _ => None,
+    };
     let mut approval = serde_json::to_value(&approval).ok();
     if let Some(value) = &mut approval {
         if let Some(found) = similar {
             value["action"]["similar"] = json!(found);
+        }
+        if let Some(list) = files {
+            value["action"]["files_in_workspace"] = json!(list);
         }
     }
     json!({"id":record.id,"title":record.title,"workspace":record.workspace,"messages":messages,
@@ -210,13 +218,13 @@ async fn submit(app: AppHandle, state: State<'_, AppState>, text: String, settin
     Ok(match result { Ok(o) => view(record, Some(o), None), Err(e) => view(record, None, Some(e)) })
 }
 #[tauri::command]
-async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve: bool, settings: Settings) -> Result<Value, String> {
+async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve: bool, settings: Settings, selection: Option<Vec<String>>) -> Result<Value, String> {
     let config = settings.config()?;
     let mut store = state.store.lock().await;
     let record = store.current.as_mut().ok_or("Open a workspace first")?;
     let ws = Workspace::open(std::path::Path::new(&record.workspace))?;
     begin_request(&state)?;
-    record.session.resolve(&ws, &id, approve).await?;
+    record.session.resolve_with_selection(&ws, &id, approve, selection).await?;
     let notify = |s: &str| { track_model(&state, &config, s); let _ = app.emit("agent-status", s); };
     let delta = |event: StreamDelta| match event {
         StreamDelta::Text(text) => { let _ = app.emit("agent-delta", json!({"kind":"text","text":text})); }

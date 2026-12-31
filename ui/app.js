@@ -177,12 +177,18 @@ function message(role, content, reasoning) {
   box.append(body); $('messages').append(box);
 }
 function scrollBottom() { $('scroll').scrollTop = $('scroll').scrollHeight; }
+function deletePathsOf(a) { return Array.isArray(a.paths) ? a.paths : [a.path].filter(Boolean); }
+function deleteSelection() {
+  const boxes = [...$('approval').querySelectorAll('.delete-item input[data-path]')];
+  if (!boxes.length) return undefined;
+  return boxes.filter(box => box.checked).map(box => box.dataset.path);
+}
 function renderApproval(outcome) {
   const panel = $('approval'); panel.replaceChildren(); panel.hidden = true; pending = null;
   if (!outcome || outcome.status !== 'approval') return;
   pending = outcome;
   const a = outcome.action;
-  const deletePaths = a.kind === 'delete' ? (Array.isArray(a.paths) ? a.paths : [a.path].filter(Boolean)) : [];
+  const deletePaths = a.kind === 'delete' ? deletePathsOf(a) : [];
   const title = document.createElement('strong');
   title.textContent = a.kind === 'run' ? 'Approve command' : a.kind === 'delete'
     ? (deletePaths.length > 1 ? `Approve deleting ${deletePaths.length} files` : 'Approve file delete')
@@ -190,22 +196,56 @@ function renderApproval(outcome) {
   const detail = document.createElement('pre');
   detail.textContent = a.kind === 'run' ? JSON.stringify({program:a.program, args:a.args}, null, 2) :
     a.kind === 'edit' ? a.path + '\n\n− ' + a.old + '\n+ ' + a.new :
-    a.kind === 'delete' ? deletePaths.map(p => '• ' + p).join('\n') + '\n\nThese files are moved to the Recycle Bin — you can restore them from there.' :
+    a.kind === 'delete' ? 'Tick the files below — only the ticked ones go to the Recycle Bin. Restore them any time from there.' :
     a.path + '\n\n' + a.content;
   const buttons = document.createElement('div'); buttons.className = 'actions';
+  let approveBtn = null;
   for (const [label, allow] of [['Decline',false],['Approve',true]]) {
     const button = document.createElement('button');
     button.className = allow ? 'primary' + (a.kind === 'delete' ? ' danger' : '') : 'secondary';
     button.textContent = label; button.onclick = () => decide(allow); buttons.append(button);
+    if (allow) approveBtn = button;
   }
+  const parts = [title, detail];
   if (a.kind === 'write' && a.similar) {
     const warn = document.createElement('div');
     warn.className = 'approval-warning';
     warn.textContent = `A similar file already exists: ${a.similar}. This looks like a new copy of it. If you meant to change that file, press Decline and tell the agent to edit it in place.`;
-    panel.append(title, detail, warn, buttons);
-  } else {
-    panel.append(title, detail, buttons);
+    parts.push(warn);
   }
+  if (a.kind === 'delete') {
+    const proposed = new Set(deletePaths);
+    const all = Array.isArray(a.files_in_workspace) && a.files_in_workspace.length ? a.files_in_workspace : [...proposed];
+    const toolbar = document.createElement('div'); toolbar.className = 'delete-toolbar';
+    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'delete-select-all'; toggle.textContent = 'Select all';
+    const count = document.createElement('span'); count.className = 'delete-count';
+    const list = document.createElement('div'); list.className = 'delete-list';
+    for (const p of all) {
+      const item = document.createElement('label'); item.className = 'delete-item'; item.title = p;
+      const box = document.createElement('input'); box.type = 'checkbox'; box.dataset.path = p; box.checked = proposed.has(p);
+      const span = document.createElement('span'); span.textContent = p;
+      item.append(box, span); list.append(item);
+    }
+    const update = () => {
+      const boxes = [...list.querySelectorAll('input[data-path]')];
+      const checked = boxes.filter(box => box.checked).length;
+      count.textContent = `${checked} of ${boxes.length} ticked`;
+      approveBtn.disabled = checked === 0;
+      toggle.textContent = checked === boxes.length ? 'Unselect all' : 'Select all';
+    };
+    toggle.onclick = () => {
+      const boxes = [...list.querySelectorAll('input[data-path]')];
+      const every = boxes.every(box => box.checked);
+      boxes.forEach(box => { box.checked = !every; });
+      update();
+    };
+    list.addEventListener('change', update);
+    toolbar.append(toggle, count);
+    parts.push(toolbar, list);
+    update();
+  }
+  parts.push(buttons);
+  panel.append(...parts);
   panel.hidden = false;
 }
 function render(view) {
@@ -378,9 +418,14 @@ $('composer').onsubmit = async e => {
 async function decide(approve) {
   if (!pending || busy || !ready()) return;
   const id = pending.id;
+  const command = {id, approve, settings:settings()};
+  if (approve && pending.action && pending.action.kind === 'delete') {
+    const selection = deleteSelection();
+    if (selection) command.selection = selection;
+  }
   setBusy(true); status('Working',true); notice(''); resetTokenRate();
   $('approval').hidden = true;
-  try { render(await invoke('decide',{id,approve,settings:settings()})); await refresh(); }
+  try { render(await invoke('decide', command)); await refresh(); }
   catch(e) { notice(String(e)); $('approval').hidden = false; }
   finally { setBusy(false); if (pending) status('Approval needed',true); }
 }

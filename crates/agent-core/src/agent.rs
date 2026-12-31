@@ -283,7 +283,7 @@ fn tools() -> Value {
         ("read_file", "Read a UTF-8 workspace file. Use optional line ranges for large files.", vec![("path", "string")]),
         ("write_file", "Create a NEW file, or fully replace the file at an EXISTING path (same path it already has). Never use a new or slightly different name (no -v2, -copy, -fixed…) to change a file that exists. Requires user approval.", vec![("path", "string"), ("content", "string")]),
         ("edit_file", "Change an EXISTING file by replacing one unique occurrence of text. Use this whenever the user asks to change, fix, or update a file. Requires approval.", vec![("path", "string"), ("old", "string"), ("new", "string")]),
-        ("delete_file", "Move workspace file(s) to the Recycle Bin (recoverable). Use ONLY when the user explicitly asks to delete. When asked to delete MULTIPLE files, put ALL their paths in the `paths` array of ONE call and briefly list them in your reply first — never emit one call per file. Requires a single user approval for the whole batch.", vec![("paths", "array")]),
+        ("delete_file", "Move workspace file(s) to the Recycle Bin (recoverable). Use ONLY when the user explicitly asks to delete. For MULTIPLE files, put ALL their paths in the `paths` array of ONE call and list them in your reply first — never emit one call per file. Example: to delete a.txt and b.txt call delete_file with {\"paths\":[\"a.txt\",\"b.txt\"]}. Requires a single user approval for the whole batch.", vec![("paths", "array")]),
         ("run_command", "Run a program with arguments in the workspace. Requires approval.", vec![("program", "string"), ("args", "array")]),
         ("read_skill", "Read the instructions for an installed project skill.", vec![("name", "string")]),
     ];
@@ -322,6 +322,24 @@ fn action(call: &ToolCall) -> Result<Option<FileAction>> {
             args:serde_json::from_value(args["args"].clone()).map_err(|e| e.to_string())? }),
         _ => None,
     })
+}
+/// Collapse a leading run of consecutive delete_file calls in the pending queue into one
+/// logical batch: (number of calls in the run, their ids in order, merged unique paths).
+fn delete_run(pending: &VecDeque<ToolCall>) -> Option<(usize, Vec<String>, Vec<String>)> {
+    let mut count = 0;
+    let mut ids = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    for call in pending.iter() {
+        match action(call) {
+            Ok(Some(FileAction::Delete { paths: items })) => {
+                count += 1;
+                ids.push(call.id.clone());
+                for item in items { if !paths.contains(&item) { paths.push(item); } }
+            }
+            _ => break,
+        }
+    }
+    (count > 0).then(|| (count, ids, paths))
 }
 fn tool_result(session: &mut Session, id: &str, result: Result<String>) {
     let content = match result { Ok(s) => s, Err(e) => format!("Error: {e}") };
@@ -389,12 +407,32 @@ impl Session {
         Ok(())
     }
     pub fn pending_action(&self) -> Result<Option<(String, FileAction)>> {
+        if let Some((_, ids, paths)) = delete_run(&self.pending) {
+            return Ok(Some((ids[0].clone(), FileAction::Delete { paths })));
+        }
         match self.pending.front() {
             Some(call) => Ok(action(call)?.map(|a| (call.id.clone(), a))),
             None => Ok(None),
         }
     }
     pub async fn resolve(&mut self, ws: &Workspace, id: &str, approve: bool) -> Result<()> {
+        self.resolve_with_selection(ws, id, approve, None).await
+    }
+    /// `selection`: the exact files to move to the Recycle Bin when approving a batch delete.
+    /// Defaults to every path in the approved proposal. Ignored for other actions and for declines.
+    pub async fn resolve_with_selection(&mut self, ws: &Workspace, id: &str, approve: bool, selection: Option<Vec<String>>) -> Result<()> {
+        if let Some((count, ids, paths)) = delete_run(&self.pending) {
+            if ids[0] != id { return Err("Action is no longer pending".into()); }
+            let calls: Vec<ToolCall> = (0..count).map(|_| self.pending.pop_front().unwrap()).collect();
+            let result = if approve {
+                let chosen: Vec<String> = selection.unwrap_or(paths).into_iter()
+                    .map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+                if chosen.is_empty() { Err("No files were selected".to_string()) }
+                else { execute(ws, FileAction::Delete { paths: chosen }).await }
+            } else { Err("User declined this action".into()) };
+            for call in &calls { tool_result(self, &call.id, result.clone()); }
+            return Ok(());
+        }
         let call = self.pending.front().ok_or("No pending action")?;
         if call.id != id { return Err("Action is no longer pending".into()); }
         let call = self.pending.pop_front().unwrap();
@@ -419,6 +457,9 @@ impl Session {
         for _ in 0..32 {
             if cancelled.load(Ordering::Relaxed) { self.cancel_pending(); return Ok(Outcome::Cancelled); }
             while let Some(call) = self.pending.front() {
+                if let Some((_, ids, paths)) = delete_run(&self.pending) {
+                    return Ok(Outcome::Approval { id: ids[0].clone(), action: FileAction::Delete { paths } });
+                }
                 match action(call) {
                     Ok(Some(action)) => return Ok(Outcome::Approval { id:call.id.clone(), action }),
                     _ => {
@@ -437,7 +478,7 @@ impl Session {
             } else {
                 format!("Files currently in the workspace (relative paths, call list_files or read_file for details):\n{}", file_list.join("\n"))
             };
-            let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nEditing rules — follow these exactly:\n- When the user asks you to change, fix, update, or edit a file that already exists, you MUST modify it IN PLACE with edit_file (read_file first), or write_file with the file's exact current path.\n- NEVER create a copy or variant of an existing file (no -v2, -new, -copy, -fixed, -updated, or '(1)' suffixes). If a file you need is not listed below or via list_files, ask before creating a new one.\n- If edit_file fails, read_file the file and retry with the exact text copied verbatim — never work around an edit failure by creating a new file.\n- Only use write_file to create a genuinely new file, or to fully rewrite an existing file at the same path.\n- delete_file moves files to the Recycle Bin (recoverable). Use it ONLY when the user explicitly asks to delete files. When asked to delete MULTIPLE files, list them briefly in your reply, then make ONE delete_file call with ALL their paths in `paths` — never emit one delete_file call per file.\n\nWorkspace instructions:\n{}\n\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>(), workspace_overview);
+            let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nEditing rules — follow these exactly:\n- When the user asks you to change, fix, update, or edit a file that already exists, you MUST modify it IN PLACE with edit_file (read_file first), or write_file with the file's exact current path.\n- NEVER create a copy or variant of an existing file (no -v2, -new, -copy, -fixed, -updated, or '(1)' suffixes). If a file you need is not listed below or via list_files, ask before creating a new one.\n- If edit_file fails, read_file the file and retry with the exact text copied verbatim — never work around an edit failure by creating a new file.\n- Only use write_file to create a genuinely new file, or to fully rewrite an existing file at the same path.\n- delete_file moves files to the Recycle Bin (recoverable). Use it ONLY when the user explicitly asks to delete files — never to tidy up. When asked to delete MULTIPLE files ('delete all files', 'delete the old files'), FIRST reply with the list of files you will delete, then make a SINGLE delete_file call whose `paths` array contains ALL of them (e.g. paths: ["a.html", "b.css"]). NEVER delete files one at a time, and never split one delete request into several tool calls.\n\nWorkspace instructions:\n{}\n\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>(), workspace_overview);
             let mut messages = vec![json!({"role":"system","content":system})];
             for message in &self.messages {
                 let mut message = message.clone();

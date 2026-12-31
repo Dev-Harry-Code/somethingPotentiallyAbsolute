@@ -425,3 +425,15 @@ dialog p { font-size: 12px; line-height: 1.5; }
 .hljs-deletion { color: #ce9178; background: #ce917812; }
 .actions .danger { background: #e06565; color: #2b0a0a; }
 .actions .danger:hover { background: #d15454; }
+
+/* Batch-delete approval checklist */
+.delete-toolbar { display: flex; align-items: center; gap: 10px; }
+.delete-select-all { background: none; border: none; padding: 0; color: var(--muted); font-size: 12px; cursor: pointer; text-decoration: underline; }
+.delete-select-all:hover { color: var(--text); }
+.delete-count { color: var(--muted); font-size: 12px; }
+.delete-list { display: flex; flex-direction: column; gap: 2px; max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 6px; background: var(--card); }
+.delete-item { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; font-family: var(--mono); font-size: 12.5px; cursor: pointer; }
+.delete-item:hover { background: var(--hover); }
+.delete-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delete-item input { accent-color: #e06565; flex: none; }
+.actions button:disabled { opacity: .5; cursor: not-allowed; }
