@@ -183,13 +183,17 @@ function renderApproval(outcome) {
   pending = outcome;
   const a = outcome.action;
   const title = document.createElement('strong');
-  title.textContent = a.kind === 'run' ? 'Approve command' : 'Approve file ' + (a.kind === 'edit' ? 'edit' : 'write');
+  title.textContent = a.kind === 'run' ? 'Approve command' : a.kind === 'delete' ? 'Approve file delete' :
+    'Approve file ' + (a.kind === 'edit' ? 'edit' : 'write');
   const detail = document.createElement('pre');
   detail.textContent = a.kind === 'run' ? JSON.stringify({program:a.program, args:a.args}, null, 2) :
-    a.kind === 'edit' ? a.path + '\n\n− ' + a.old + '\n+ ' + a.new : a.path + '\n\n' + a.content;
+    a.kind === 'edit' ? a.path + '\n\n− ' + a.old + '\n+ ' + a.new :
+    a.kind === 'delete' ? a.path + '\n\nThis permanently deletes the file. It does NOT go to the Recycle Bin.' :
+    a.path + '\n\n' + a.content;
   const buttons = document.createElement('div'); buttons.className = 'actions';
   for (const [label, allow] of [['Decline',false],['Approve',true]]) {
-    const button = document.createElement('button'); button.className = allow ? 'primary' : 'secondary';
+    const button = document.createElement('button');
+    button.className = allow ? 'primary' + (a.kind === 'delete' ? ' danger' : '') : 'secondary';
     button.textContent = label; button.onclick = () => decide(allow); buttons.append(button);
   }
   if (a.kind === 'write' && a.similar) {

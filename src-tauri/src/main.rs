@@ -49,9 +49,8 @@ impl Settings {
             "" | "cloud" => Provider::OpenAiCompatible,
             _ => return Err("Unknown model provider".into()),
         };
-        if self.model.trim().is_empty() || self.base_url.trim().is_empty() ||
-            (provider != Provider::Ollama && self.api_key.trim().is_empty()) {
-            return Err("Set the model and URL in settings. Cloud providers require an API key.".into());
+        if self.model.trim().is_empty() || self.base_url.trim().is_empty() {
+            return Err("Set the model and URL in settings first.".into());
         }
         Ok(ModelConfig { base_url:self.base_url, model:self.model, api_key:self.api_key,
             provider, context_size:self.context_size })

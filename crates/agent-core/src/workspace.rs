@@ -16,6 +16,7 @@ pub enum FileAction {
     Write { path: String, content: String },
     Edit { path: String, old: String, new: String },
     Run { program: String, args: Vec<String> },
+    Delete { path: String },
 }
 impl FileAction {
     pub fn needs_approval(&self) -> bool { true }
@@ -69,6 +70,14 @@ impl Workspace {
         if file == self.root { return Err("Expected a file path".into()); }
         if let Some(parent) = file.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
         fs::write(file, content).map_err(|e| e.to_string())
+    }
+    /// Permanently delete a workspace file (no Recycle Bin). Directories are refused.
+    pub fn delete(&self, path: &str) -> Result<()> {
+        let file = self.resolve(path)?;
+        if file == self.root { return Err("Expected a file path".into()); }
+        let meta = fs::metadata(&file).map_err(|e| format!("Cannot delete {path}: {e}"))?;
+        if !meta.is_file() { return Err(format!("{path} is not a file — only files can be deleted")); }
+        fs::remove_file(&file).map_err(|e| format!("Cannot delete {path}: {e}"))
     }
     pub fn edit(&self, path: &str, old: &str, new: &str) -> Result<()> {
         let content = self.read(path)?;
