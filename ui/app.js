@@ -40,7 +40,7 @@ function setBusy(value) {
 }
 function shortName(path) { return path.split(/[\\/]/).filter(Boolean).pop() || path; }
 function resetView() {
-  current = null; pending = null; expanded.clear();
+  current = null; pending = null; expanded.clear(); resetStreaming();
   $('messages').replaceChildren();
   $('approval').replaceChildren(); $('approval').hidden = true;
   $('welcome').hidden = false; $('welcome').style.display = '';
@@ -92,7 +92,39 @@ $('attach-files').onclick = async () => {
     $('prompt').focus();
   } catch (e) { notice(String(e)); }
 };
-function message(role, content) {
+function thinkingDetails(text, open = false) {
+  const details = document.createElement('details'); details.className = 'thinking';
+  if (open) details.open = true;
+  const summary = document.createElement('summary'); summary.textContent = 'Thinking';
+  const body = document.createElement('div'); body.className = 'thinking-body'; body.textContent = text || '';
+  details.append(summary, body);
+  return details;
+}
+let streamingBox = null, streamingThinking = null, streamingBody = null, thinkingHasText = false;
+function resetStreaming() { streamingBox = streamingThinking = streamingBody = null; thinkingHasText = false; }
+function appendDelta(kind, text) {
+  if (!text) return;
+  if (!streamingBox) {
+    streamingBox = document.createElement('article');
+    streamingBox.className = 'message assistant streaming';
+    streamingThinking = thinkingDetails('', true);
+    streamingThinking.hidden = true;
+    streamingBody = document.createElement('div'); streamingBody.className = 'content';
+    streamingBox.append(streamingThinking, streamingBody);
+    $('messages').append(streamingBox);
+  }
+  if (kind === 'thinking') {
+    streamingThinking.hidden = false; thinkingHasText = true;
+    streamingThinking.querySelector('.thinking-body').textContent += text;
+    status('Thinking', true);
+  } else {
+    if (thinkingHasText) streamingThinking.open = false;
+    streamingBody.textContent += text;
+    status('Responding', true);
+  }
+  scrollBottom();
+}
+function message(role, content, reasoning) {
   if (role === 'tool') {
     const detail = document.createElement('details'); detail.className = 'tool-result';
     const summary = document.createElement('summary'); summary.textContent = 'Tool result';
@@ -100,6 +132,7 @@ function message(role, content) {
     detail.append(summary, pre); $('messages').append(detail); return;
   }
   const box = document.createElement('article'); box.className = 'message ' + role;
+  if (role === 'assistant' && reasoning) box.append(thinkingDetails(reasoning));
   const body = document.createElement('div'); body.className = 'content';
   if (role === 'user') body.textContent = content;
   else renderMarkdown(body, content);
@@ -124,10 +157,10 @@ function renderApproval(outcome) {
   panel.append(title, detail, buttons); panel.hidden = false;
 }
 function render(view) {
-  current = view; $('messages').replaceChildren();
+  current = view; resetStreaming(); $('messages').replaceChildren();
   $('welcome').hidden = !!view.messages.length;
   $('welcome').style.display = view.messages.length ? 'none' : '';
-  view.messages.forEach(m => message(m.role, m.content));
+  view.messages.forEach(m => message(m.role, m.content, m.reasoningContent));
   $('workspace-name').textContent = shortName(view.workspace);
   $('workspace-name').title = view.workspace;
   $('context-label').textContent = shortName(view.workspace);
@@ -362,6 +395,10 @@ async function init() {
   if (!api) { notice('Open this interface in the Tauri desktop app to use the agent.'); return; }
   try {
     await api.event.listen('agent-status', e => status(String(e.payload),true));
+    await api.event.listen('agent-delta', e => {
+      const payload = e.payload || {};
+      appendDelta(payload.kind === 'thinking' ? 'thinking' : 'text', String(payload.text ?? ''));
+    });
     const rows = await invoke('list_sessions');
     if (rows.length) await load(rows[0].id); else await history();
   } catch(e) { notice(String(e)); }

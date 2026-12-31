@@ -56,7 +56,7 @@ pub fn chat_payload(model: &str, messages: &[Value], tools: Value, context_size:
         }
         translated.push(item);
     }
-    Ok(json!({"model":model,"messages":translated,"tools":tools,"stream":false,
+    Ok(json!({"model":model,"messages":translated,"tools":tools,"stream":true,"think":true,
         "options":{"num_ctx":context_size.clamp(2048, 32768)}}))
 }
 
@@ -65,6 +65,9 @@ pub fn normalize_response(body: Value, turn: usize) -> Result<Value> {
     let msg = &body["message"];
     if msg.is_null() { return Err("Ollama response has no message".into()); }
     let mut normalized = json!({"role":"assistant","content":msg["content"].as_str().unwrap_or("")});
+    if let Some(thinking) = msg["thinking"].as_str() {
+        if !thinking.is_empty() { normalized["reasoning_content"] = json!(thinking); }
+    }
     if let Some(calls) = msg["tool_calls"].as_array() {
         let mut converted = Vec::new();
         for (index, call) in calls.iter().enumerate() {

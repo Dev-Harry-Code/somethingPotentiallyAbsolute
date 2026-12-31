@@ -62,7 +62,8 @@ async fn native_ollama_tools_work_without_a_key() {
                 }
             };
             assert_eq!(payload["options"]["num_ctx"], 8192);
-            assert_eq!(payload["stream"], false);
+            assert_eq!(payload["stream"], true);
+            assert_eq!(payload["think"], true);
             let body = if turn == 0 {
                 json!({"message":{"role":"assistant","content":"","tool_calls":[
                     {"function":{"name":"write_file","arguments":{"path":"hello.txt","content":"hello"}}}
@@ -82,11 +83,11 @@ async fn native_ollama_tools_work_without_a_key() {
     let mut session = Session::default();
     session.add_user("Write hello".into()).unwrap();
     let cancelled = AtomicBool::new(false);
-    let id = match session.run(&ws, &config, &cancelled, &|_| {}).await.unwrap() {
+    let id = match session.run(&ws, &config, &cancelled, &|_| {}, &|_| {}).await.unwrap() {
         Outcome::Approval { id, .. } => id, _ => panic!("Expected approval"),
     };
     session.resolve(&ws, &id, true).await.unwrap();
-    assert!(matches!(session.run(&ws, &config, &cancelled, &|_| {}).await.unwrap(), Outcome::Done));
+    assert!(matches!(session.run(&ws, &config, &cancelled, &|_| {}, &|_| {}).await.unwrap(), Outcome::Done));
     assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap(), "hello");
     server.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();

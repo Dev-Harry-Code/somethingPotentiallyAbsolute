@@ -168,6 +168,15 @@ kbd { margin-left: auto; color: var(--quiet); font-size: 10px; font-weight: 400;
   padding: 0 12px 0 15px; border-bottom: 1px solid var(--line); font-size: 13px;
 }
 .file-panel-head .icon-button { font-size: 21px; line-height: 1; width: 27px; height: 27px; }
+.thinking { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; background: var(--raised); overflow: hidden; }
+.thinking > summary { cursor: pointer; padding: 5px 10px; font-size: 11px; letter-spacing: .8px; text-transform: uppercase; color: var(--quiet); list-style: none; display: flex; align-items: center; gap: 6px; user-select: none; }
+.thinking > summary::-webkit-details-marker { display: none; }
+.thinking > summary::before { content: '›'; transition: transform .15s; font-size: 12px; }
+.thinking[open] > summary::before { transform: rotate(90deg); }
+.thinking > summary:hover { color: var(--text); }
+.thinking-body { border-top: 1px solid var(--line); padding: 8px 10px; font-size: 12px; line-height: 1.55; color: var(--muted); white-space: pre-wrap; max-height: 240px; overflow: auto; font-family: var(--mono); }
+.message.streaming .content::after { content: '▌'; margin-left: 2px; animation: spa-blink 1s steps(1) infinite; color: var(--quiet); }
+@keyframes spa-blink { 50% { opacity: 0; } }
 .file-panel-scroll { flex: 1; min-height: 0; overflow: auto; padding: 13px 9px; }
 .file-panel .workspace-name { padding: 9px 7px; color: var(--text); }
 .file-panel .tree-row { width: 100%; }

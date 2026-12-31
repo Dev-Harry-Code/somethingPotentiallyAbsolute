@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use spa_agent_core::{agent::{ModelConfig, Outcome, Provider, Session}, ollama, workspace::Workspace};
+use spa_agent_core::{agent::{ModelConfig, Outcome, Provider, Session, StreamDelta}, ollama, workspace::Workspace};
 use std::{collections::HashSet, fs, path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Mutex as StdMutex}, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
@@ -71,8 +71,9 @@ fn view(record: &Record, outcome: Option<Outcome>, error: Option<String>) -> Val
     let messages: Vec<Value> = record.session.messages.iter().filter_map(|m| {
         let role = m["role"].as_str()?;
         let content = m["content"].as_str().unwrap_or("");
-        if content.is_empty() { return None; }
-        Some(json!({"role":role,"content":content}))
+        let reasoning = m["reasoning_content"].as_str().unwrap_or("");
+        if content.is_empty() && reasoning.is_empty() { return None; }
+        Some(json!({"role":role,"content":content,"reasoningContent":reasoning}))
     }).collect();
     let approval = outcome.or_else(|| record.session.pending_action().ok().flatten()
         .map(|(id,action)| Outcome::Approval { id, action }));
@@ -184,7 +185,11 @@ async fn submit(app: AppHandle, state: State<'_, AppState>, text: String, settin
     if record.title == "New session" { record.title = text.chars().take(48).collect(); }
     begin_request(&state)?;
     let notify = |s: &str| { track_model(&state, &config, s); let _ = app.emit("agent-status", s); };
-    let result = record.session.run(&ws, &config, &state.cancelled, &notify).await;
+    let delta = |event: StreamDelta| match event {
+        StreamDelta::Text(text) => { let _ = app.emit("agent-delta", json!({"kind":"text","text":text})); }
+        StreamDelta::Thinking(text) => { let _ = app.emit("agent-delta", json!({"kind":"thinking","text":text})); }
+    };
+    let result = record.session.run(&ws, &config, &state.cancelled, &notify, &delta).await;
     record.updated = now(); save(&app, record)?;
     Ok(match result { Ok(o) => view(record, Some(o), None), Err(e) => view(record, None, Some(e)) })
 }
@@ -197,7 +202,11 @@ async fn decide(app: AppHandle, state: State<'_, AppState>, id: String, approve:
     begin_request(&state)?;
     record.session.resolve(&ws, &id, approve).await?;
     let notify = |s: &str| { track_model(&state, &config, s); let _ = app.emit("agent-status", s); };
-    let result = record.session.run(&ws, &config, &state.cancelled, &notify).await;
+    let delta = |event: StreamDelta| match event {
+        StreamDelta::Text(text) => { let _ = app.emit("agent-delta", json!({"kind":"text","text":text})); }
+        StreamDelta::Thinking(text) => { let _ = app.emit("agent-delta", json!({"kind":"thinking","text":text})); }
+    };
+    let result = record.session.run(&ws, &config, &state.cancelled, &notify, &delta).await;
     record.updated = now(); save(&app, record)?;
     Ok(match result { Ok(o) => view(record, Some(o), None), Err(e) => view(record, None, Some(e)) })
 }

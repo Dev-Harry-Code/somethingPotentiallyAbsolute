@@ -13,7 +13,8 @@ Explore a workspace, discuss changes with a local or cloud model, and review pro
 
 ## Features
 
-- **Local and cloud models** — Ollama native chat and OpenAI-compatible Chat Completions.
+- **Local and cloud models** — Ollama native chat and OpenAI-compatible Chat Completions, with streaming responses.
+- **Thinking view** — reasoning tokens (Ollama thinking models, or `reasoning_content` deltas) stream into a collapsible “Thinking” block, ChatGPT-style.
 - **Workspace tools** — list and read text files, propose writes and exact-text edits, and run approved commands.
 - **Approval workflow** — review each write, edit, or command before execution.
 - **Project sessions** — persistent conversations grouped by workspace.

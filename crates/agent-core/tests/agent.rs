@@ -33,7 +33,7 @@ async fn retries_temporary_service_unavailability() {
     let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(), ..Default::default() };
     let mut session = Session::default();
     session.add_user("Hello".into()).unwrap();
-    let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}).await;
+    let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}, &|_| {}).await;
     assert!(matches!(outcome, Ok(Outcome::Done)));
     server.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
@@ -76,12 +76,64 @@ async fn write_waits_for_approval_then_continues() {
     let mut session = Session::default();
     session.add_user("Write hello".into()).unwrap();
     let cancelled = AtomicBool::new(false);
-    let outcome = session.run(&ws, &config, &cancelled, &|_| {}).await.unwrap();
+    let outcome = session.run(&ws, &config, &cancelled, &|_| {}, &|_| {}).await.unwrap();
     let id = match outcome { Outcome::Approval {id, ..} => id, _ => panic!("Expected approval") };
     assert!(!root.join("hello.txt").exists());
     session.resolve(&ws, &id, true).await.unwrap();
     assert_eq!(std::fs::read_to_string(root.join("hello.txt")).unwrap(), "hello");
-    assert!(matches!(session.run(&ws, &config, &cancelled, &|_| {}).await.unwrap(), Outcome::Done));
+    assert!(matches!(session.run(&ws, &config, &cancelled, &|_| {}, &|_| {}).await.unwrap(), Outcome::Done));
+    server.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn streams_text_and_thinking_deltas() {
+    use spa_agent_core::agent::StreamDelta;
+    let root = std::env::temp_dir().join(format!("spa-stream-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = Workspace::open(&root).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let n = stream.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&buffer[..n]);
+            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..end]);
+                assert!(headers.starts_with("POST /chat/completions "));
+                let len = headers.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:")
+                    .and_then(|v| v.trim().parse::<usize>().ok())).unwrap();
+                if bytes.len() >= end + 4 + len { break; }
+            }
+        }
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Let me think.\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Wor\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ld\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(), ..Default::default() };
+    let mut session = Session::default();
+    session.add_user("Hello".into()).unwrap();
+    let deltas = std::sync::Mutex::new(Vec::new());
+    let delta = |d: StreamDelta| deltas.lock().unwrap().push(d);
+    let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}, &delta).await;
+    assert!(matches!(outcome, Ok(Outcome::Done)));
+    let deltas = deltas.into_inner().unwrap();
+    assert_eq!(deltas, vec![
+        StreamDelta::Thinking("Let me think.".to_string()),
+        StreamDelta::Text("Wor".to_string()),
+        StreamDelta::Text("ld".to_string()),
+    ]);
+    let saved = session.messages.iter().find(|m| m["role"] == "assistant").unwrap();
+    assert_eq!(saved["content"], "World");
+    assert_eq!(saved["reasoning_content"], "Let me think.");
     server.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

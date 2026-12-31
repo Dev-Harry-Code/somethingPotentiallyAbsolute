@@ -3,50 +3,205 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::VecDeque, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 
+/// One piece of streamed output from the model. The `Thinking` variant carries
+/// reasoning tokens (qwen3 via Ollama, or `reasoning_content`-style deltas from
+/// OpenAI-compatible providers); `Text` carries the visible answer deltas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StreamDelta { Text(String), Thinking(String) }
+
+#[derive(Default)]
+struct Accum {
+    content: String,
+    thinking: String,
+    /// Tool calls assembled from stream deltas, keyed by call index: (id, name, arguments).
+    tool_calls: std::collections::BTreeMap<usize, (String, String, String)>,
+    error: Option<String>,
+    events: usize,
+}
+
+fn push_tool(accum: &mut Accum, index: usize, id: Option<&str>, name: Option<&str>, arguments: Option<String>, final_call: bool) {
+    let entry = accum.tool_calls.entry(index).or_default();
+    if let Some(id) = id {
+        if !id.is_empty() { entry.0 = id.to_string(); }
+    }
+    if let Some(name) = name {
+        if final_call { entry.1 = name.to_string(); } else { entry.1.push_str(name); }
+    }
+    if let Some(arguments) = arguments {
+        if final_call { entry.2 = arguments; } else { entry.2.push_str(&arguments); }
+    }
+}
+
+fn emit_piece(accum: &mut Accum, piece: &Value, is_delta: bool, delta: &(dyn Fn(StreamDelta) + Send + Sync)) {
+    if let Some(text) = piece["content"].as_str() {
+        if !text.is_empty() {
+            accum.content.push_str(text);
+            delta(StreamDelta::Text(text.to_string()));
+        }
+    }
+    let reasoning = piece["reasoning_content"].as_str()
+        .or_else(|| piece["reasoning"].as_str())
+        .or_else(|| piece["thinking"].as_str());
+    if let Some(text) = reasoning {
+        if !text.is_empty() {
+            accum.thinking.push_str(text);
+            delta(StreamDelta::Thinking(text.to_string()));
+        }
+    }
+    if let Some(calls) = piece["tool_calls"].as_array() {
+        for (i, call) in calls.iter().enumerate() {
+            let index = call["index"].as_u64().map(|n| n as usize).unwrap_or(i);
+            let id = call["id"].as_str();
+            let name = call["function"]["name"].as_str();
+            let args = &call["function"]["arguments"];
+            let arguments = if args.is_string() {
+                args.as_str().map(str::to_owned)
+            } else if args.is_null() {
+                None
+            } else {
+                Some(args.to_string())
+            };
+            push_tool(accum, index, id, name, arguments, !is_delta);
+        }
+    }
+}
+
+/// Parse one line of an NDJSON or SSE body. Plain JSON lines are accepted too,
+/// which lets a single complete response arrive through the same path.
+fn parse_stream_line(accum: &mut Accum, line: &str, delta: &(dyn Fn(StreamDelta) + Send + Sync)) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') { return; }
+    let json_str = trimmed.strip_prefix("data:").map(str::trim).unwrap_or(trimmed);
+    if json_str == "[DONE]" { return; }
+    let Ok(v) = serde_json::from_str::<Value>(json_str) else { return };
+    accum.events += 1;
+    if let Some(error) = v["error"].as_str() { accum.error = Some(error.to_string()); return; }
+    if let Some(error) = v["error"]["message"].as_str() { accum.error = Some(error.to_string()); return; }
+    if let Some(choice) = v["choices"].as_array().and_then(|c| c.first()) {
+        // Streamed deltas carry `delta`; a non-streaming server returns `message` instead.
+        let is_delta = choice["delta"].is_object();
+        let piece = if is_delta { &choice["delta"] } else { &choice["message"] };
+        emit_piece(accum, piece, is_delta, delta);
+        return;
+    }
+    if v["message"].is_object() {
+        // Ollama NDJSON chunk (or a complete native body on one line).
+        emit_piece(accum, &v["message"], false, delta);
+    }
+}
+
+fn finish_body(config: &ModelConfig, turn: usize, accum: &Accum) -> Value {
+    let mut tool_calls = Vec::new();
+    for (index, (id, name, arguments)) in &accum.tool_calls {
+        if name.is_empty() { continue; }
+        let id = if id.is_empty() {
+            if config.provider == Provider::Ollama { format!("ollama-{turn}-{index}") } else { format!("call-{turn}-{index}") }
+        } else { id.clone() };
+        let arguments = if arguments.trim().is_empty() { "{}".to_string() } else { arguments.clone() };
+        tool_calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}}));
+    }
+    let mut message = json!({"role":"assistant","content":accum.content});
+    if !accum.thinking.is_empty() { message["reasoning_content"] = json!(accum.thinking); }
+    if !tool_calls.is_empty() { message["tool_calls"] = json!(tool_calls); }
+    json!({"choices":[{"message":message}]})
+}
+
+async fn stream_body(
+    mut response: reqwest::Response,
+    config: &ModelConfig,
+    turn: usize,
+    delta: &(dyn Fn(StreamDelta) + Send + Sync),
+) -> Result<Value> {
+    let mut accum = Accum::default();
+    let mut raw: Vec<u8> = Vec::new();
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let Some(bytes) = response.chunk().await.map_err(|e| e.to_string())? else { break };
+        raw.extend_from_slice(&bytes);
+        pending.extend_from_slice(&bytes);
+        while let Some(pos) = pending.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = pending.drain(..=pos).collect();
+            parse_stream_line(&mut accum, &String::from_utf8_lossy(&line), delta);
+        }
+    }
+    if !pending.is_empty() {
+        parse_stream_line(&mut accum, &String::from_utf8_lossy(&pending), delta);
+    }
+    if accum.events == 0 {
+        // The server ignored the `stream` flag (or sent a pretty-printed body).
+        let text = String::from_utf8_lossy(&raw);
+        let body: Value = serde_json::from_str(text.trim())
+            .map_err(|_| "Model API returned an invalid JSON response".to_string())?;
+        return Ok(if config.provider == Provider::Ollama { ollama::normalize_response(body, turn)? } else { body });
+    }
+    if let Some(error) = accum.error { return Err(format!("Model API: {error}")); }
+    Ok(finish_body(config, turn, &accum))
+}
+
 async fn request_model(
     client: &reqwest::Client,
     config: &ModelConfig,
     payload: &Value,
     notify: &(dyn Fn(&str) + Send + Sync),
+    turn: usize,
+    delta: &(dyn Fn(StreamDelta) + Send + Sync),
 ) -> Result<Value> {
     let endpoint = if config.provider == Provider::Ollama { "/api/chat" } else { "/chat/completions" };
     let url = format!("{}{endpoint}", config.base_url.trim_end_matches('/'));
-    for attempt in 0..=3 {
-        let mut request = client.post(&url).json(payload);
+    let mut payload = payload.clone();
+    let mut think_dropped = false;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let mut request = client.post(&url).json(&payload);
         if config.provider != Provider::Ollama { request = request.bearer_auth(&config.api_key); }
         let response = request.send().await;
         let response = match response {
             Ok(response) => response,
-            Err(e) if attempt < 3 && (e.is_timeout() || e.is_connect()) => {
-                let delay = retry_delay(attempt, None);
-                notify(&format!("Connection interrupted · retry {}/3", attempt + 1));
+            Err(e) if attempts < 4 && (e.is_timeout() || e.is_connect()) => {
+                let delay = retry_delay(attempts, None);
+                notify(&format!("Connection interrupted · retry {}/3", attempts));
                 tokio::time::sleep(delay).await;
                 continue;
             }
             Err(e) => return Err(e.to_string()),
         };
         let status = response.status();
-        if matches!(status.as_u16(), 408 | 429 | 502 | 503 | 504) && attempt < 3 {
+        if matches!(status.as_u16(), 408 | 429 | 502 | 503 | 504) && attempts < 4 {
             let retry_after = response.headers().get(reqwest::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-            let delay = retry_delay(attempt, retry_after);
-            notify(&format!("Model unavailable · retry {}/3", attempt + 1));
+            let delay = retry_delay(attempts, retry_after);
+            notify(&format!("Model unavailable · retry {}/3", attempts));
             tokio::time::sleep(delay).await;
             continue;
         }
-        let text = response.text().await.map_err(|e| e.to_string())?;
-        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !status.is_success() {
-            let detail = body["error"]["message"].as_str()
-                .or_else(|| body["error"].as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| if text.is_empty() { "Request failed".into() } else { text.chars().take(500).collect() });
+        if status == reqwest::StatusCode::BAD_REQUEST && !think_dropped
+            && config.provider == Provider::Ollama
+            && payload.get("think").and_then(Value::as_bool) == Some(true) {
+            // Some Ollama models reject the `think` parameter; retry once without it.
+            let text = response.text().await.unwrap_or_default();
+            if text.to_lowercase().contains("think") {
+                if let Some(object) = payload.as_object_mut() { object.remove("think"); }
+                think_dropped = true;
+                notify("Model does not support thinking · continuing without it");
+                continue;
+            }
+            let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let detail = body["error"]["message"].as_str().or_else(|| body["error"].as_str())
+                .map(str::to_owned).unwrap_or_else(|| text.chars().take(500).collect());
             return Err(format!("Model API {status}: {detail}"));
         }
-        if body.is_null() { return Err("Model API returned an invalid JSON response".into()); }
-        return Ok(body);
+        if status.is_success() {
+            return stream_body(response, config, turn, delta).await;
+        }
+        let text = response.text().await.map_err(|e| e.to_string())?;
+        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let detail = body["error"]["message"].as_str()
+            .or_else(|| body["error"].as_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| if text.is_empty() { "Request failed".into() } else { text.chars().take(500).collect() });
+        return Err(format!("Model API {status}: {detail}"));
     }
-    Err("Model retry limit reached".into())
 }
 
 fn retry_delay(attempt: u32, retry_after: Option<u64>) -> Duration {
@@ -198,7 +353,7 @@ impl Session {
         }
     }
     pub async fn run(&mut self, ws: &Workspace, config: &ModelConfig, cancelled: &AtomicBool,
-                     notify: &(dyn Fn(&str) + Send + Sync)) -> Result<Outcome> {
+                     notify: &(dyn Fn(&str) + Send + Sync), delta: &(dyn Fn(StreamDelta) + Send + Sync)) -> Result<Outcome> {
         if config.model.trim().is_empty() || config.base_url.trim().is_empty() ||
             (config.provider != Provider::Ollama && config.api_key.trim().is_empty()) {
             return Err("Set the provider URL and model in settings. Cloud providers also require an API key.".into());
@@ -222,27 +377,32 @@ impl Session {
             let instructions = ws.read("AGENTS.md").unwrap_or_default();
             let system = format!("You are Something Potentially Absolute, a coding agent working in the selected workspace. Use tools to inspect files and make requested changes. File writes and commands require user approval. Project skills available: {}. Read relevant skills with read_skill. Explain results concisely.\n\nWorkspace instructions:\n{}", ws.skills().join(", "), instructions.chars().take(24000).collect::<String>());
             let mut messages = vec![json!({"role":"system","content":system})];
-            messages.extend(self.messages.clone());
+            for message in &self.messages {
+                let mut message = message.clone();
+                if let Some(object) = message.as_object_mut() { object.remove("reasoning_content"); }
+                messages.push(message);
+            }
             let payload = if config.provider == Provider::Ollama {
                 ollama::chat_payload(&config.model, &messages, tools(), config.context_size)?
             } else {
-                json!({"model":config.model,"messages":messages,"tools":tools()})
+                json!({"model":config.model,"messages":messages,"tools":tools(),"stream":true})
             };
+            let turn = self.messages.len();
             let body = tokio::select! {
-                result = request_model(&client, config, &payload, notify) => result?,
+                result = request_model(&client, config, &payload, notify, turn, delta) => result?,
                 _ = async { while !cancelled.load(Ordering::Relaxed) { tokio::time::sleep(Duration::from_millis(100)).await; } } => {
                     self.cancel_pending(); return Ok(Outcome::Cancelled);
                 }
             };
-            let body = if config.provider == Provider::Ollama {
-                ollama::normalize_response(body, self.messages.len())?
-            } else { body };
             let msg = &body["choices"][0]["message"];
             if msg.is_null() { return Err("Model response has no message".into()); }
             let calls: Vec<ToolCall> = if msg["tool_calls"].is_null() { Vec::new() } else {
                 serde_json::from_value(msg["tool_calls"].clone()).map_err(|e| e.to_string())?
             };
             let mut saved = json!({"role":"assistant","content":msg["content"]});
+            if let Some(reasoning) = msg["reasoning_content"].as_str() {
+                if !reasoning.is_empty() { saved["reasoning_content"] = json!(reasoning); }
+            }
             if !calls.is_empty() { saved["tool_calls"] = msg["tool_calls"].clone(); }
             self.messages.push(saved);
             if calls.is_empty() { return Ok(Outcome::Done); }
