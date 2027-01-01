@@ -56,7 +56,7 @@ fn client(timeout_secs: u64) -> Result<reqwest::Client> {
             let url = attempt.url();
             let ok = matches!(url.scheme(), "http" | "https") && !url.host_str().map(is_private_host).unwrap_or(true);
             if !ok { attempt.error("Refusing to follow a redirect to a private or non-HTTP host") }
-            else if attempt.previous().len() >= 5 { attempt.stop("too many redirects") }
+            else if attempt.previous().len() >= 5 { attempt.stop() }
             else { attempt.follow() }
         }))
         .build()
