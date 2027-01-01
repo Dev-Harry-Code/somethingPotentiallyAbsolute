@@ -247,9 +247,9 @@
     </section>
     <h3 class="settings-section-title">Permissions</h3>
     <label>Permission rules
-      <textarea id="permission-rules" rows="5" spellcheck="false" placeholder="deny command(sudo)&#10;deny write_file(.env)&#10;allow command(git status)&#10;allow delete_file(notes/*)"></textarea>
+      <textarea id="permission-rules" rows="6" spellcheck="false" placeholder="deny command(sudo)&#10;deny write_file(.env)&#10;allow command(git status)&#10;allow delete_file(notes/*)&#10;deny download_file(*.exe)"></textarea>
     </label>
-    <p class="muted">One rule per line: <code>deny</code> or <code>allow</code>, then <code>command</code> / <code>write_file</code> / <code>edit_file</code> / <code>delete_file</code>, then a pattern. <code>*</code> matches everything for that tool; <code>*.env</code> matches any name ending in <code>.env</code>. For commands, the pattern is a case-insensitive substring of the command line; for files, it also matches the exact path, a folder prefix, or a bare file name. Deny always wins over allow — rules apply in every mode, including Turbo. Lines starting with # are comments.</p>
+    <p class="muted">One rule per line: <code>deny</code> or <code>allow</code>, then <code>command</code> / <code>write_file</code> / <code>edit_file</code> / <code>delete_file</code> / <code>download_file</code>, then a pattern. <code>*</code> matches everything for that tool; <code>*.env</code> matches any name ending in <code>.env</code>. For commands, the pattern is a case-insensitive substring of the command line; for files, it also matches the exact path, a folder prefix, or a bare file name. Deny always wins over allow — rules apply in every mode, including Turbo. Lines starting with # are comments.</p>
     <button class="primary" type="submit">Save settings</button>
   </form>
 </dialog>

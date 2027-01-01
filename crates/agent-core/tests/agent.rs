@@ -1,4 +1,4 @@
-use spa_agent_core::{agent::{ApprovalMode, ModelConfig, Outcome, Session}, workspace::Workspace};
+use spa_agent_core::{agent::{ApprovalMode, ModelConfig, Outcome, Session}, workspace::{FileAction, Workspace}};
 use std::{io::{Read, Write}, net::TcpListener, sync::atomic::AtomicBool, thread};
 use serde_json::{json, Value};
 
@@ -551,5 +551,135 @@ async fn compacts_long_transcript_when_near_context_limit() {
     assert_eq!(session.messages[0]["role"].as_str(), Some("user"));
     assert!(session.messages[0]["content"].as_str().unwrap().contains("COMPACTION_MARKER_SUMMARY"));
     assert!(session.messages[0]["content"].as_str().unwrap().contains("PLAN_MARKER_COMPACT_TEST"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[tokio::test]
+async fn download_waits_for_approval_and_writes_nothing() {
+    let root = std::env::temp_dir().join(format!("spa-download-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = Workspace::open(&root).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let body = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+            {"id":"call-1","type":"function","function":{"name":"download_file",
+                "arguments":json!({"url":"https://example.com/logo.png","path":"assets/logo.png"}).to_string()}}
+        ]}}]});
+        let body = serde_json::to_string::<Value>(&body).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let n = stream.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&buffer[..n]);
+            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..end]);
+                let len = headers.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap();
+                if bytes.len() >= end + 4 + len { break; }
+            }
+        }
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(), ..Default::default() };
+    let mut session = Session::default();
+    session.add_user("get the logo".into()).unwrap();
+    let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}, &|_| {}).await.unwrap();
+    server.join().unwrap();
+    match outcome {
+        Outcome::Approval { action: FileAction::Download { url, path }, .. } => {
+            assert_eq!(url, "https://example.com/logo.png");
+            assert_eq!(path, "assets/logo.png");
+        }
+        _ => panic!("expected a download approval"),
+    }
+    assert!(!root.join("assets/logo.png").exists(), "unapproved download must not write anything");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn download_blocked_by_deny_rule_in_turbo() {
+    let root = std::env::temp_dir().join(format!("spa-download-deny-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = Workspace::open(&root).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for response in [
+            json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"call-1","type":"function","function":{"name":"download_file",
+                    "arguments":json!({"url":"https://example.com/tool.exe","path":"assets/tool.exe"}).to_string()}}
+            ]}}]}),
+            json!({"choices":[{"message":{"role":"assistant","content":"Done"}}]}),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = stream.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buffer[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let len = headers.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap();
+                    if bytes.len() >= end + 4 + len { break; }
+                }
+            }
+            let body = serde_json::to_string::<Value>(&response).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(),
+        approval_mode: ApprovalMode::Turbo, rules: "deny download_file(*.exe)".into(), ..Default::default() };
+    let mut session = Session::default();
+    session.add_user("download the installer".into()).unwrap();
+    let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}, &|_| {}).await.unwrap();
+    assert!(matches!(outcome, Outcome::Done));
+    assert!(!root.join("assets/tool.exe").exists(), "deny rule must block the download even in Turbo");
+    assert!(session.messages.iter().any(|m| m["content"].as_str().unwrap_or("").contains("Blocked by a deny rule")));
+    server.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn fetch_url_to_private_host_is_refused_by_the_agent() {
+    let root = std::env::temp_dir().join(format!("spa-fetch-guard-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = Workspace::open(&root).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for response in [
+            json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"call-1","type":"function","function":{"name":"fetch_url",
+                    "arguments":json!({"url":"http://127.0.0.1:1/internal"}).to_string()}}
+            ]}}]}),
+            json!({"choices":[{"message":{"role":"assistant","content":"I could not fetch that"}}]}),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = stream.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buffer[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let len = headers.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap();
+                    if bytes.len() >= end + 4 + len { break; }
+                }
+            }
+            let body = serde_json::to_string::<Value>(&response).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(), ..Default::default() };
+    let mut session = Session::default();
+    session.add_user("fetch that internal page".into()).unwrap();
+    let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}, &|_| {}).await.unwrap();
+    assert!(matches!(outcome, Outcome::Done));
+    let tool_error = session.messages.iter().find(|m| m["role"].as_str() == Some("tool")).unwrap();
+    assert!(tool_error["content"].as_str().unwrap_or("").contains("private host"), "the agent must see the refusal reason");
+    server.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }

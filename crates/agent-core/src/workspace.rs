@@ -17,6 +17,7 @@ pub enum FileAction {
     Edit { path: String, old: String, new: String },
     Run { program: String, args: Vec<String> },
     Delete { paths: Vec<String> },
+    Download { url: String, path: String },
 }
 impl FileAction {
     pub fn needs_approval(&self) -> bool { true }
@@ -72,6 +73,14 @@ impl Workspace {
         fs::write(file, content).map_err(|e| e.to_string())
     }
     /// Move a workspace file to the system Trash / Recycle Bin (recoverable). Directories are refused.
+    /// Resolve a workspace-relative destination for a download and create its parent
+    /// directories. Refuses the workspace root and any path escaping it.
+    pub fn prepare_download(&self, path: &str) -> Result<PathBuf> {
+        let file = self.resolve(path)?;
+        if file == self.root { return Err("Expected a file path".into()); }
+        if let Some(parent) = file.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        Ok(file)
+    }
     pub fn delete(&self, path: &str) -> Result<()> {
         let file = self.resolve(path)?;
         if file == self.root { return Err("Expected a file path".into()); }

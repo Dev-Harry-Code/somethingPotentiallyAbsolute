@@ -262,15 +262,17 @@ function renderApproval(outcome) {
   const title = document.createElement('strong');
   title.textContent = a.kind === 'run' ? 'Approve command' : a.kind === 'delete'
     ? (deletePaths.length > 1 ? `Approve deleting ${deletePaths.length} files` : 'Approve file delete')
+    : a.kind === 'download' ? 'Approve download'
     : 'Approve file ' + (a.kind === 'edit' ? 'edit' : 'write');
   const detail = document.createElement('pre');
   detail.textContent = a.kind === 'run' ? JSON.stringify({program:a.program, args:a.args}, null, 2) :
     a.kind === 'edit' ? a.path + '\n\n− ' + a.old + '\n+ ' + a.new :
+    a.kind === 'download' ? a.url + '\n\n→ ' + a.path :
     a.kind === 'delete' ? 'Tick the files below — only the ticked ones go to the Recycle Bin. Restore them any time from there.' :
     a.path + '\n\n' + a.content;
   const buttons = document.createElement('div'); buttons.className = 'actions';
   let approveBtn = null;
-  const alwaysLabel = { write: 'Always allow writes', edit: 'Always allow edits', delete: 'Always allow deletes', run: 'Always allow commands' }[a.kind];
+  const alwaysLabel = { write: 'Always allow writes', edit: 'Always allow edits', delete: 'Always allow deletes', run: 'Always allow commands', download: 'Always allow downloads' }[a.kind];
   const buttonsSpec = [['Decline',false,null],['Approve',true,null]];
   if (alwaysLabel) buttonsSpec.push([alwaysLabel, true, a.kind]);
   for (const [label, allow, alwaysAllow] of buttonsSpec) {
