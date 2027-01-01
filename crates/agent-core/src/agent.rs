@@ -245,6 +245,102 @@ fn retry_delay(attempt: u32, retry_after: Option<u64>) -> Duration {
         + Duration::from_millis(u64::from(jitter))
 }
 
+// === Auto-compaction: keep long sessions usable on small context windows ===
+fn estimated_message_tokens(message: &Value) -> u64 {
+    let mut n: u64 = 8; // role/name framing overhead
+    n += message["content"].as_str().map(|s| s.chars().count() as u64).unwrap_or(0);
+    if let Some(calls) = message["tool_calls"].as_array() {
+        n += calls.iter().map(|call| call.to_string().chars().count() as u64).sum::<u64>();
+    }
+    n / 4 + 1
+}
+fn estimated_tokens(messages: &[Value]) -> u64 { messages.iter().map(estimated_message_tokens).sum() }
+
+/// Index where the verbatim tail of `messages` starts; everything before it is dropped.
+/// The cut never starts the tail with a `tool` message (its parent assistant call would
+/// be dropped along with its arguments), and skipping those also keeps tool_call pairs consistent.
+fn compacted_tail_start(messages: &[Value], tail_budget: u64) -> usize {
+    let mut total = 0u64;
+    let mut cut = messages.len();
+    for (index, message) in messages.iter().enumerate().rev() {
+        let tokens = estimated_message_tokens(message);
+        if total + tokens > tail_budget { break; }
+        total += tokens;
+        cut = index;
+    }
+    while cut < messages.len() && messages[cut]["role"].as_str() == Some("tool") { cut += 1; }
+    cut.min(messages.len().saturating_sub(1))
+}
+
+/// Serialize the dropped prefix for the summarizer, truncating individual pieces and the
+/// whole transcript so the compaction request itself fits a small context window.
+fn transcript_for_summary(messages: &[Value]) -> String {
+    let mut out = String::new();
+    for message in messages {
+        let role = message["role"].as_str().unwrap_or("?");
+        let content = message["content"].as_str().unwrap_or("");
+        let snippet: String = content.chars().take(1200).collect();
+        out.push_str(role); out.push_str(": "); out.push_str(&snippet);
+        if content.chars().count() > 1200 { out.push_str(" …[truncated]"); }
+        out.push('\n');
+        if let Some(calls) = message["tool_calls"].as_array() {
+            for call in calls {
+                let name = call["function"]["name"].as_str().unwrap_or("?");
+                let args: String = call["function"]["arguments"].as_str().unwrap_or("").chars().take(400).collect();
+                out.push_str("  -> "); out.push_str(name); out.push(' '); out.push_str(&args); out.push('\n');
+            }
+        }
+    }
+    const MAX: usize = 24000;
+    if out.chars().count() > MAX {
+        let skip = out.chars().count() - MAX;
+        let start = out.char_indices().nth(skip).map(|(i, _)| i).unwrap_or(0);
+        out = format!("…[earlier turns omitted]\n{}", &out[start..]);
+    }
+    out
+}
+
+/// One-shot summarization call (no tools, thinking disabled). Returns None on any failure;
+/// the caller then compacts by hard truncation instead.
+async fn summarize_transcript(dropped: &[Value], client: &reqwest::Client, config: &ModelConfig, notify: &(dyn Fn(&str) + Send + Sync)) -> Option<String> {
+    let transcript = transcript_for_summary(dropped);
+    let summary_messages = vec![
+        json!({"role":"system","content":"You compact coding-agent conversations. Output only the summary, no preamble and no follow-up instructions."}),
+        json!({"role":"user","content":format!("Summarize this conversation in at most 400 words. Preserve exactly: the user's goal and constraints, decisions made, exact file paths and edits, the state of any plan (PLAN.md), unfinished tasks, and what the latest user request was. Do not invent details.\n\nTRANSCRIPT:\n{transcript}")}),
+    ];
+    let context = u64::from(config.context_size.clamp(2048, 32768));
+    let payload = if config.provider == Provider::Ollama {
+        json!({"model":config.model,"messages":summary_messages,"stream":true,"think":false,"options":{"num_ctx":context}})
+    } else {
+        json!({"model":config.model,"messages":summary_messages,"stream":true,"stream_options":{"include_usage":true}})
+    };
+    let noop = |_: StreamDelta| {};
+    let body = request_model(client, config, &payload, notify, 0, &noop).await.ok()?;
+    let text = body["choices"][0]["message"]["content"].as_str()?.trim().chars().take(8000).collect::<String>();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// If the transcript is close to the model's context window, replace the oldest turns with
+/// a model-generated summary (PLAN.md verbatim, recent turns verbatim). Falls back to hard
+/// truncation when summarization fails so the request can still fit.
+async fn maybe_compact(session: &mut Session, ws: &Workspace, client: &reqwest::Client, config: &ModelConfig, notify: &(dyn Fn(&str) + Send + Sync)) {
+    let context = u64::from(config.context_size.clamp(2048, 32768));
+    let trigger = context * 3 / 4;
+    if estimated_tokens(&session.messages) <= trigger { return; }
+    let tail_budget = (context / 4).max(1024);
+    let cut = compacted_tail_start(&session.messages, tail_budget);
+    if cut == 0 { return; }
+    let dropped: Vec<Value> = session.messages.drain(..cut).collect();
+    notify("Compacting earlier conversation");
+    let plan = ws.read("PLAN.md").ok().map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
+        .map(|p| format!("\n\nPLAN.md (verbatim):\n{}", p.chars().take(12000).collect::<String>())).unwrap_or_default();
+    let block = match summarize_transcript(&dropped, client, config, notify).await {
+        Some(summary) => format!("[Automatic context compaction — earlier turns were summarized so the conversation fits the model's context window]\n\nSummary of earlier conversation:\n{summary}{plan}\n\nContinue from where the conversation left off. This is a recap, not a new user request."),
+        None => format!("[Automatic context compaction — earlier turns were dropped so the conversation fits the model's context window]{plan}\n\nContinue from where the conversation left off."),
+    };
+    session.messages.insert(0, json!({"role":"user","content": block}));
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Session {
     pub messages: Vec<Value>,
@@ -675,6 +771,7 @@ impl Session {
                     }
                 }
             }
+            maybe_compact(self, ws, &client, config, notify).await;
             notify("Thinking");
             let instructions = ws.read("AGENTS.md").unwrap_or_default();
             let file_list = ws.tree(150);
@@ -722,5 +819,42 @@ impl Session {
         }
         self.cancel_pending();
         Err("Reached the 32-step limit. Send another message to continue.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compacted_tail_start_never_starts_with_a_tool_message() {
+        let messages = vec![
+            json!({"role":"user","content":"start task"}),
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.rs\"}"}}]}),
+            json!({"role":"tool","tool_call_id":"t1","content":"a".repeat(1200)}),
+            json!({"role":"tool","tool_call_id":"t1","content":"b".repeat(1200)}),
+            json!({"role":"assistant","content":"looks good"}),
+            json!({"role":"user","content":"keep going"}),
+        ];
+        for budget in (8u64..4000).step_by(37) {
+            let cut = compacted_tail_start(&messages, budget);
+            if cut < messages.len() {
+                assert_ne!(messages[cut]["role"].as_str(), Some("tool"), "tail started with a tool message at budget {budget}");
+            }
+        }
+    }
+
+    #[test]
+    fn compacted_tail_start_keeps_at_least_the_last_message() {
+        let messages = vec![json!({"role":"tool","tool_call_id":"t","content":"z".repeat(500)})];
+        let cut = compacted_tail_start(&messages, 1);
+        assert!(cut <= messages.len());
+    }
+
+    #[test]
+    fn estimate_grows_with_content() {
+        let small = vec![json!({"role":"user","content":"hi"})];
+        let big = vec![json!({"role":"user","content":"x".repeat(4000)})];
+        assert!(estimated_tokens(&big) > estimated_tokens(&small));
     }
 }

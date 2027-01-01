@@ -496,3 +496,60 @@ async fn streams_text_and_thinking_deltas() {
     server.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+#[tokio::test]
+async fn compacts_long_transcript_when_near_context_limit() {
+    use std::sync::{Arc, Mutex};
+    let root = std::env::temp_dir().join(format!("spa-compact-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("PLAN.md"), "# Plan\nPLAN_MARKER_COMPACT_TEST step one").unwrap();
+    let ws = Workspace::open(&root).unwrap();
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_for_server = Arc::clone(&captured);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        // 1) the compaction summarizer call; 2) the real (compacted) turn request.
+        for body in [
+            r#"{"choices":[{"message":{"role":"assistant","content":"COMPACTION_MARKER_SUMMARY: fixing the parser per the plan"}}]}"#,
+            r#"{"choices":[{"message":{"role":"assistant","content":"Done after compaction"}}]}"#,
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = stream.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buffer[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let len = headers.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap();
+                    if bytes.len() >= end + 4 + len {
+                        captured_for_server.lock().unwrap().push(String::from_utf8_lossy(&bytes[end + 4..end + 4 + len]).into_owned());
+                        break;
+                    }
+                }
+            }
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let config = ModelConfig { base_url:format!("http://{address}"), model:"test".into(), api_key:"test".into(), context_size: 8192, ..Default::default() };
+    let mut session = Session::default();
+    for i in 0..10 {
+        session.messages.push(json!({"role":"user","content": format!("FILLER_MESSAGE_{i:02} {}", "x".repeat(3000))}));
+        session.messages.push(json!({"role":"assistant","content": format!("FILLER_REPLY_{i:02} {}", "y".repeat(3000))}));
+    }
+    session.add_user("What did we decide about the parser?".into()).unwrap();
+    let outcome = session.run(&ws, &config, &AtomicBool::new(false), &|_| {}, &|_| {}).await.unwrap();
+    assert!(matches!(outcome, Outcome::Done));
+    server.join().unwrap();
+    let captured = captured.lock().unwrap();
+    assert_eq!(captured.len(), 2, "expected a compaction request followed by the turn request");
+    assert!(captured[0].contains("FILLER_MESSAGE_00"), "summarizer must see the oldest turns");
+    assert!(!captured[1].contains("FILLER_MESSAGE_00"), "compacted turn request must not carry dropped content");
+    assert!(captured[1].contains("COMPACTION_MARKER_SUMMARY"), "compacted turn request must carry the summary");
+    assert!(captured[1].contains("PLAN_MARKER_COMPACT_TEST"), "PLAN.md must be kept verbatim in the compacted context");
+    assert_eq!(session.messages[0]["role"].as_str(), Some("user"));
+    assert!(session.messages[0]["content"].as_str().unwrap().contains("COMPACTION_MARKER_SUMMARY"));
+    assert!(session.messages[0]["content"].as_str().unwrap().contains("PLAN_MARKER_COMPACT_TEST"));
+    std::fs::remove_dir_all(root).unwrap();
+}
