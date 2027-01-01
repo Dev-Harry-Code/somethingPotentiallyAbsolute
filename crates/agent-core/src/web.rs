@@ -203,7 +203,7 @@ mod tests {
         let text = html_to_text(html);
         assert!(!text.contains("eval("), "script content must be removed");
         assert!(!text.contains("color:red"), "style content must be removed");
-        assert!(!text.contains('<'), "tags must be stripped");
+        assert!(!text.contains("<li") && !text.contains("<h1") && !text.contains("<p") && !text.contains("<!doctype"), "tags must be stripped");
         assert!(text.contains("Title & Sub"));
         assert!(text.contains("Hello <b>world</b>"));
         assert!(text.contains("one") && text.contains("two"));
@@ -236,7 +236,7 @@ mod tests {
         let _ = std::fs::remove_file(&dest);
         // download_to deliberately skips validate_url — the agent tool layer enforces it,
         // so tests can hit a loopback fixture server. The SSRF guard itself is unit-tested above.
-        let result = download_to(&format!("http://127.0.0.1:{address}/asset.bin"), &dest).await.unwrap();
+        let result = download_to(&format!("http://{address}/asset.bin"), &dest).await.unwrap();
         server.join().unwrap();
         assert!(result.contains("100000"));
         assert_eq!(std::fs::read(&dest).unwrap(), body);
