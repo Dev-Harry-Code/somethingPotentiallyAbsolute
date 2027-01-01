@@ -652,6 +652,7 @@ async fn execute(ws: &Workspace, action: FileAction) -> Result<String> {
             Ok(result)
         }
         FileAction::Download { url, path } => {
+            web::validate_url(&url)?;
             let dest = ws.prepare_download(&path)?;
             let summary = web::download_to(&url, &dest).await?;
             Ok(format!("{summary} to {path} from {url}"))

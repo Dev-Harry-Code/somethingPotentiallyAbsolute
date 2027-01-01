@@ -64,23 +64,36 @@ fn client(timeout_secs: u64) -> Result<reqwest::Client> {
 }
 
 /// Strip a full HTML document down to readable text (script/style removed, tags collapsed,
-/// common entities decoded). Byte offsets come from an ASCII-lowercased copy, so they are
-/// valid for the original string.
+/// common entities decoded). The lowercase copy is used only to locate block/tag ranges —
+/// `to_ascii_lowercase` maps A–Z to a–z byte-for-byte, so its indices are valid for the
+/// original string, which keeps the output's case intact.
 fn html_to_text(html: &str) -> String {
-    let mut out = html.to_ascii_lowercase();
-    // remove script/style/noscript/template blocks entirely
+    let lower = html.to_ascii_lowercase();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
     for tag in ["script", "style", "noscript", "template"] {
-        loop {
-            let Some(open) = out.find(&format!("<{tag}")) else { break };
-            let from = &out[open..];
-            let Some(close_rel) = from.find(&format!("</{tag}>")) else { break };
-            let end = (open + close_rel + format!("</{tag}>").len()).min(out.len());
-            out.replace_range(open..end, " ");
+        let mut cursor = 0;
+        while let Some(rel) = lower[cursor..].find(&format!("<{tag}")) {
+            let open = cursor + rel;
+            let Some(close_rel) = lower[open..].find(&format!("</{tag}>")) else { break };
+            let end = open + close_rel + format!("</{tag}>").len();
+            ranges.push((open, end));
+            cursor = end;
         }
     }
-    let mut text = String::with_capacity(out.len());
+    ranges.sort_unstable();
+    let mut cleaned = String::with_capacity(html.len());
+    let mut cursor = 0;
+    for (start, end) in ranges {
+        if start >= cursor {
+            cleaned.push_str(&html[cursor..start]);
+            cleaned.push(' ');
+            cursor = end;
+        }
+    }
+    cleaned.push_str(&html[cursor..]);
+    let mut text = String::with_capacity(cleaned.len());
     let mut depth = 0i32;
-    for ch in out.chars() {
+    for ch in cleaned.chars() {
         match ch {
             '<' => depth += 1,
             '>' => depth = (depth - 1).max(0),
@@ -133,9 +146,10 @@ pub async fn fetch_text(url: &str) -> Result<String> {
 }
 
 /// Download a public URL to a file the caller has already resolved inside the workspace.
-/// Caps the download at 25 MiB; writes to a temporary file first and renames on success.
+/// Caller must validate the URL first (the agent tool layer does — see the `Download` arm in
+/// agent.rs). Caps the download at 25 MiB; writes to a temporary file first and renames on success.
 pub async fn download_to(url: &str, dest: &std::path::Path) -> Result<String> {
-    let parsed = validate_url(url)?;
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid URL: {e}"))?;
     let http = client(120)?;
     let response = http.get(parsed)
         .header("user-agent", "Mozilla/5.0 (compatible; SomethingPotentiallyAbsolute/0.1)")
